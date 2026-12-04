@@ -1,0 +1,240 @@
+import sys
+import ctypes
+import os
+import subprocess
+import tempfile
+import hashlib
+import json
+import urllib.request
+import urllib.parse
+from PyQt6.QtCore import QObject, pyqtSignal, QThread
+
+from comtypes import COMObject
+try:
+    from pycaw.pycaw import AudioUtilities, IAudioMeterInformation, IAudioEndpointVolumeCallback
+except Exception:
+    IAudioEndpointVolumeCallback = object
+
+class AudioEndpointVolumeCallback(COMObject):
+    _com_interfaces_ = [IAudioEndpointVolumeCallback]
+
+    def __init__(self, callback_func):
+        super().__init__()
+        self.callback_func = callback_func
+
+    def OnNotify(self, pNotify):
+        try:
+            data = pNotify.contents
+            vol = int(round(data.fMasterVolume * 100))
+            muted = bool(data.bMuted)
+            self.callback_func(vol, muted)
+        except Exception:
+            pass
+        return 0
+
+# Win32 Virtual Key Codes
+VK_MEDIA_NEXT_TRACK = 0xB0
+VK_MEDIA_PREV_TRACK = 0xB1
+VK_MEDIA_PLAY_PAUSE = 0xB3
+VK_VOLUME_MUTE = 0xAD
+
+def send_win32_key(vk):
+    try:
+        ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
+    except Exception as e:
+        print(f"Error triggering key {vk}: {e}")
+
+class AudioController(QObject):
+    volume_changed = pyqtSignal(int, bool) # volume_percent, is_muted
+
+    def __init__(self):
+        super().__init__()
+        self.endpoint = None
+        self.peak_meter = None
+        self._cb = None
+        self.init_pycaw()
+
+    def init_pycaw(self):
+        try:
+            device = AudioUtilities.GetSpeakers()
+            if hasattr(device, "EndpointVolume"):
+                self.endpoint = device.EndpointVolume
+                try:
+                    self._cb = AudioEndpointVolumeCallback(self._on_notify)
+                    self.endpoint.RegisterControlChangeNotify(self._cb)
+                except Exception as ex:
+                    print(f"RegisterControlChangeNotify warning: {ex}")
+            if hasattr(device, "_dev") and device._dev:
+                meter = device._dev.Activate(IAudioMeterInformation._iid_, 7, None)
+                self.peak_meter = meter.QueryInterface(IAudioMeterInformation)
+        except Exception as e:
+            print(f"Pycaw init warning: {e}")
+            self.endpoint = None
+            self.peak_meter = None
+
+    def _on_notify(self, vol, is_muted):
+        try:
+            self.volume_changed.emit(vol, is_muted)
+        except Exception:
+            pass
+
+    def cleanup(self):
+        if self.endpoint and self._cb:
+            try:
+                self.endpoint.UnregisterControlChangeNotify(self._cb)
+            except Exception:
+                pass
+
+    def get_peak_value(self):
+        # Hardware master endpoint peak (0.03ms instant read, zero UI thread blocking)
+        if self.peak_meter:
+            try:
+                return float(self.peak_meter.GetPeakValue())
+            except Exception:
+                pass
+        return 0.0
+
+    def get_volume(self):
+        if self.endpoint:
+            try:
+                scalar = self.endpoint.GetMasterVolumeLevelScalar()
+                return int(round(scalar * 100))
+            except Exception:
+                pass
+        return 50
+
+    def get_mute(self):
+        if self.endpoint:
+            try:
+                return bool(self.endpoint.GetMute())
+            except Exception:
+                pass
+        return False
+
+    def set_volume(self, percent):
+        percent = max(0, min(100, percent))
+        if self.endpoint:
+            try:
+                self.endpoint.SetMasterVolumeLevelScalar(percent / 100.0, None)
+                if percent > 0 and self.endpoint.GetMute():
+                    self.endpoint.SetMute(False, None)
+                self.volume_changed.emit(percent, False)
+                return True
+            except Exception as e:
+                print(f"Set volume error: {e}")
+        return False
+
+    def set_mute(self, is_muted):
+        if self.endpoint:
+            try:
+                self.endpoint.SetMute(is_muted, None)
+                vol = self.get_volume()
+                self.volume_changed.emit(vol, is_muted)
+                return True
+            except Exception:
+                pass
+        send_win32_key(VK_VOLUME_MUTE)
+        return False
+
+    def toggle_mute(self):
+        new_state = not self.get_mute()
+        self.set_mute(new_state)
+        return new_state
+
+    # Media Playback controls
+    def play_pause(self):
+        send_win32_key(VK_MEDIA_PLAY_PAUSE)
+
+    def next_track(self):
+        send_win32_key(VK_MEDIA_NEXT_TRACK)
+
+    def prev_track(self):
+        send_win32_key(VK_MEDIA_PREV_TRACK)
+
+
+class MediaInfoWorker(QThread):
+    media_updated = pyqtSignal(str, str, bool, str, str)  # title, artist, has_active_session, status, art_path
+
+    def __init__(self):
+        super().__init__()
+        self._running = True
+        script_dir = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+        self.helper_script = os.path.join(script_dir, "media_helper.ps1")
+        if not os.path.exists(self.helper_script):
+            self.helper_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media_helper.ps1")
+        self.last_title = ""
+        self.last_artist = ""
+        self.last_art_path = ""
+
+    def _safe_emit(self, title, artist, active, status="None", art_path=""):
+        try:
+            self.media_updated.emit(title, artist, active, status, art_path)
+        except Exception:
+            pass
+
+    def _fetch_online_art(self, title, artist):
+        try:
+            cache_dir = os.path.join(tempfile.gettempdir(), "notch_art_cache")
+            os.makedirs(cache_dir, exist_ok=True)
+            track_hash = hashlib.md5(f"{title}-{artist}".encode("utf-8")).hexdigest()
+            cached_file = os.path.join(cache_dir, f"{track_hash}.jpg")
+            if os.path.exists(cached_file) and os.path.getsize(cached_file) > 100:
+                return cached_file
+
+            query = f"{title} {artist}".strip()
+            url = f"https://itunes.apple.com/search?term={urllib.parse.quote(query)}&entity=song&limit=1"
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                data = json.loads(resp.read().decode())
+                if data.get("resultCount", 0) > 0:
+                    art_url = data["results"][0].get("artworkUrl100", "").replace("100x100bb", "600x600bb")
+                    if art_url:
+                        with urllib.request.urlopen(art_url, timeout=4) as img_resp:
+                            with open(cached_file, "wb") as f:
+                                f.write(img_resp.read())
+                        return cached_file
+        except Exception:
+            pass
+        return ""
+
+    def run(self):
+        if not os.path.exists(self.helper_script):
+            self._safe_emit("No active media session", "", False, "None", "")
+            return
+
+        try:
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = subprocess.SW_HIDE
+
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", self.helper_script],
+                capture_output=True,
+                text=True,
+                startupinfo=startupinfo,
+                timeout=4
+            )
+            out = res.stdout.strip()
+            if out and out != "NO_SESSION" and "|||" in out:
+                parts = out.split("|||")
+                title = parts[0].strip() or "Unknown Title"
+                artist = parts[1].strip() or "Unknown Artist"
+                status = parts[2].strip() if len(parts) > 2 else "Playing"
+                art_path = parts[3].strip() if len(parts) > 3 else ""
+
+                if art_path and os.path.exists(art_path) and os.path.getsize(art_path) > 100:
+                    self.last_art_path = art_path
+                elif not self.last_art_path or (title != self.last_title or artist != self.last_artist):
+                    online_art = self._fetch_online_art(title, artist)
+                    if online_art:
+                        self.last_art_path = online_art
+
+                self._safe_emit(title, artist, True, status, self.last_art_path)
+                self.last_title = title
+                self.last_artist = artist
+            else:
+                self.last_art_path = ""
+                self._safe_emit("No active media session", "", False, "None", "")
+        except Exception:
+            self._safe_emit("No active media session", "", False, "None", "")

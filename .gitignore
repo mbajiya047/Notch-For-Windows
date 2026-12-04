@@ -1,0 +1,19 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# PyInstaller build artifacts
+build/
+*.spec
+
+# User local data and backups (Sensitive / Local Only)
+notch_data.db
+notch_backup.json
+*.log
+
+# Environments
+.env
+.venv
+env/
+venv/
