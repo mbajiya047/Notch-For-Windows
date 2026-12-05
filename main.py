@@ -1653,16 +1653,16 @@ class AppleVerticalPillSlider(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), radius, radius)
 
-        # High-DPI crisp vector percentage text at top
+        # High-DPI crisp rounded vector percentage text at top
         txt_col = QColor(15, 23, 42) if fill_top < 24 else QColor(248, 250, 252)
-        font = QFont("Segoe UI Variable Display")
-        font.setPointSizeF(8.5)
-        font.setWeight(QFont.Weight.Bold)
+        font = QFont("Arial Rounded MT Bold")
+        font.setPointSizeF(9.0)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.35)
         fm = QFontMetricsF(font)
         pct_str = f"{self._value}%"
         tw = fm.horizontalAdvance(pct_str)
         tx = (w - tw) / 2.0
-        ty = 6.0 + fm.ascent()
+        ty = 6.5 + fm.ascent()
         tpath = QPainterPath()
         tpath.addText(QPointF(tx, ty), font, pct_str)
         p.setPen(Qt.PenStyle.NoPen)
@@ -1856,24 +1856,29 @@ class AppleControlToggleTile(QWidget):
             p.setBrush(QBrush(icon_fg))
             p.drawEllipse(QPointF(bx, by - 0.3), 1.4, 1.4)
 
-        # Crisp vector Title + Subtitle (click zone 2: open Windows Settings)
+        # Crisp rounded-display vector Title + Subtitle (click zone 2: open Windows Settings)
         tx = bx + badge_r + 9.0
         tw = max(10.0, w - tx - 17.0)
-        font_t = QFont("Segoe UI Variable Display", 9, QFont.Weight.Bold)
+        font_t = QFont("Arial Rounded MT Bold")
+        font_t.setPointSizeF(9.3)
+        font_t.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.25)
         fm_t = QFontMetricsF(font_t)
         el_t = fm_t.elidedText(self.title_text, Qt.TextElideMode.ElideRight, tw)
         t_path = QPainterPath()
-        t_path.addText(QPointF(tx, 7.0 + fm_t.ascent()), font_t, el_t)
+        t_path.addText(QPointF(tx, 7.5 + fm_t.ascent()), font_t, el_t)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(QColor(255, 255, 255)))
         p.drawPath(t_path)
 
         sub_col = QColor(186, 230, 253) if self.is_active else QColor(180, 192, 214)
-        font_s = QFont("Segoe UI Variable Text", 8, QFont.Weight.Medium)
+        font_s = QFont("Dubai")
+        font_s.setPointSizeF(8.3)
+        font_s.setWeight(QFont.Weight.Medium)
+        font_s.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.20)
         fm_s = QFontMetricsF(font_s)
         el_s = fm_s.elidedText(self.subtitle_text, Qt.TextElideMode.ElideRight, tw)
         s_path = QPainterPath()
-        s_path.addText(QPointF(tx, 22.0 + fm_s.ascent()), font_s, el_s)
+        s_path.addText(QPointF(tx, 20.5 + fm_s.ascent()), font_s, el_s)
         p.setBrush(QBrush(sub_col))
         p.drawPath(s_path)
 
