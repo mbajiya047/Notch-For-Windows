@@ -606,12 +606,12 @@ class AppleWaveformWidget(QWidget):
 
     def update_audio_sync(self, peak_val, is_media_playing=False):
         """Syncs the 10 dual-burst equalizer bars in real-time with actual audio playback."""
-        is_audio_active = (peak_val > 0.015) or (is_media_playing and peak_val > 0.005)
+        is_audio_active = bool(is_media_playing) or (peak_val > 0.015)
         self.is_playing = is_audio_active
 
         if is_audio_active:
             t = time.time() * 9.0
-            eff_peak = max(peak_val, 0.36 if is_media_playing else 0.0)
+            eff_peak = max(peak_val * 1.15, 0.36 if is_media_playing else 0.0)
             phases = [0.0, 0.6, 1.2, 1.8, 2.4, 3.0, 3.6, 4.2, 4.8, 5.4]
             targets = []
             for i, base_p in enumerate(self.PROFILE):

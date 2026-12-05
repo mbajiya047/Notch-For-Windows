@@ -54,8 +54,32 @@ class AudioController(QObject):
         super().__init__()
         self.endpoint = None
         self.peak_meter = None
+        self._peak_meters = []
+        self._enumerator = None
+        self._last_meter_refresh = 0.0
         self._cb = None
         self.init_pycaw()
+
+    def _refresh_peak_meters(self):
+        meters = []
+        try:
+            if self._enumerator is None:
+                self._enumerator = AudioUtilities.GetDeviceEnumerator()
+            col = self._enumerator.EnumAudioEndpoints(0, 1)  # eRender, DEVICE_STATE_ACTIVE
+            cnt = col.GetCount()
+            for idx in range(cnt):
+                try:
+                    dev = col.Item(idx)
+                    iface = dev.Activate(IAudioMeterInformation._iid_, 7, None)
+                    meters.append(iface.QueryInterface(IAudioMeterInformation))
+                except Exception:
+                    pass
+        except Exception:
+            self._enumerator = None
+        if not meters and self.peak_meter is not None:
+            meters = [self.peak_meter]
+        self._peak_meters = meters
+        self._last_meter_refresh = time.time()
 
     def init_pycaw(self):
         try:
@@ -74,6 +98,7 @@ class AudioController(QObject):
             print(f"Pycaw init warning: {e}")
             self.endpoint = None
             self.peak_meter = None
+        self._refresh_peak_meters()
 
     def _on_notify(self, vol, is_muted):
         try:
@@ -89,13 +114,22 @@ class AudioController(QObject):
                 pass
 
     def get_peak_value(self):
-        # Hardware master endpoint peak (0.03ms instant read, zero UI thread blocking)
-        if self.peak_meter:
+        # Fast cached read across ALL active render endpoints (Speakers + Bluetooth + USB)
+        now = time.time()
+        if not self._peak_meters or (now - self._last_meter_refresh) > 3.5:
+            self._refresh_peak_meters()
+        best = 0.0
+        needs_refresh = False
+        for meter in self._peak_meters:
             try:
-                return float(self.peak_meter.GetPeakValue())
+                val = float(meter.GetPeakValue())
+                if val > best:
+                    best = val
             except Exception:
-                pass
-        return 0.0
+                needs_refresh = True
+        if needs_refresh:
+            self._refresh_peak_meters()
+        return best
 
     def get_volume(self):
         if self.endpoint:
