@@ -10,10 +10,12 @@ import urllib.request
 from PyQt6.QtCore import QThread, pyqtSignal
 
 APP_VERSION = "1.1.0"
+GITHUB_API_MANIFEST_URL = "https://api.github.com/repos/mbajiya047/Notch-For-Windows/contents/version.json"
 VERSION_MANIFEST_URL = "https://raw.githubusercontent.com/mbajiya047/Notch-For-Windows/main/version.json"
 DEFAULT_DOWNLOAD_URL = "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe"
 ALLOWED_DOWNLOAD_HOSTS = {
     "github.com",
+    "api.github.com",
     "raw.githubusercontent.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
@@ -56,16 +58,51 @@ class UpdateCheckerWorker(QThread):
         super().__init__()
         self.manifest_url = manifest_url
 
+    def _fetch_manifest(self):
+        last_err = None
+        candidates = [
+            (
+                GITHUB_API_MANIFEST_URL,
+                {
+                    "User-Agent": f"DynamicNotch/{APP_VERSION}",
+                    "Accept": "application/vnd.github.raw+json",
+                    "Cache-Control": "no-cache",
+                },
+            ),
+            (
+                f"{self.manifest_url}{'&' if '?' in self.manifest_url else '?'}t={int(time.time())}",
+                {"User-Agent": f"DynamicNotch/{APP_VERSION}", "Cache-Control": "no-cache"},
+            ),
+        ]
+        for url, hdrs in candidates:
+            try:
+                req = urllib.request.Request(url, headers=hdrs)
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except Exception as exc:
+                last_err = exc
+        raise last_err
+
+    def _resolve_commit_pinned_download(self, dl_url):
+        """Pins raw /main/ EXE downloads to latest commit SHA to bypass GitHub CDN cache."""
+        if "/raw/main/" not in dl_url and "/main/" not in dl_url:
+            return dl_url
+        try:
+            req = urllib.request.Request(
+                "https://api.github.com/repos/mbajiya047/Notch-For-Windows/commits/main",
+                headers={"User-Agent": f"DynamicNotch/{APP_VERSION}", "Accept": "application/vnd.github+json"},
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                sha = str(json.loads(resp.read().decode("utf-8")).get("sha", "")).strip()
+            if sha and len(sha) >= 7:
+                return dl_url.replace("/raw/main/", f"/raw/{sha}/").replace("/main/", f"/{sha}/")
+        except Exception:
+            pass
+        return dl_url
+
     def run(self):
         try:
-            sep = "&" if "?" in self.manifest_url else "?"
-            url = f"{self.manifest_url}{sep}t={int(time.time())}"
-            req = urllib.request.Request(
-                url,
-                headers={"User-Agent": f"DynamicNotch/{APP_VERSION}", "Cache-Control": "no-cache"},
-            )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+            data = self._fetch_manifest()
 
             remote_ver = str(data.get("version", "")).strip() or APP_VERSION
             dl_url = str(data.get("download_url", "")).strip() or DEFAULT_DOWNLOAD_URL
@@ -76,6 +113,8 @@ class UpdateCheckerWorker(QThread):
                 dl_url = DEFAULT_DOWNLOAD_URL
 
             has_update = is_newer_version(remote_ver, APP_VERSION)
+            if has_update:
+                dl_url = self._resolve_commit_pinned_download(dl_url)
             self.check_finished.emit(has_update, remote_ver, dl_url, sha256, notes, "")
         except Exception as exc:
             self.check_finished.emit(False, APP_VERSION, "", "", "", str(exc))
