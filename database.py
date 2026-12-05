@@ -1,9 +1,29 @@
 import sqlite3
 import os
+import sys
 import json
 import time
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "notch_data.db")
+
+def _resolve_db_path():
+    """Stores notch_data.db persistently next to the EXE (or %LOCALAPPDATA%/DynamicNotch) when frozen."""
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        candidate = os.path.join(exe_dir, "notch_data.db")
+        try:
+            probe = os.path.join(exe_dir, ".dn_write_probe")
+            with open(probe, "w"):
+                pass
+            os.remove(probe)
+            return candidate
+        except Exception:
+            local_dir = os.path.join(os.environ.get("LOCALAPPDATA", exe_dir), "DynamicNotch")
+            os.makedirs(local_dir, exist_ok=True)
+            return os.path.join(local_dir, "notch_data.db")
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "notch_data.db")
+
+
+DB_PATH = _resolve_db_path()
 
 DEFAULT_SETTINGS = {
     "theme": "dark",

@@ -3223,7 +3223,8 @@ class DynamicNotchApp:
         self.app = QApplication(sys.argv)
         self.app.setQuitOnLastWindowClosed(False)
 
-        icon_path = os.path.join(os.path.dirname(__file__), "app_icon.ico")
+        base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        icon_path = os.path.join(base_dir, "app_icon.ico")
         self.app_icon = QIcon(icon_path) if os.path.exists(icon_path) else QIcon()
         self.app.setWindowIcon(self.app_icon)
 

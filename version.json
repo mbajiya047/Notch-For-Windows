@@ -1,7 +1,7 @@
 {
-  "version": "1.1.4",
+  "version": "1.1.5",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "1a9401eb7f3550c0945f4a2934601de0fe059efcf5ba6467d8d85e3378554d9f",
-  "notes": "Modern rounded display typography for Controls dashboard"
+  "sha256": "14afccf78902f8fed0274b3c5def54cf076fd0289ffa057aa18b1b0794b4f20d",
+  "notes": "Persistent DB path for portable EXE, requirements.txt, spec tracking & updated README"
 }

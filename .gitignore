@@ -6,6 +6,7 @@ __pycache__/
 # PyInstaller build artifacts
 build/
 *.spec
+!DynamicNotch.spec
 
 # User local data and backups (Sensitive / Local Only)
 notch_data.db
