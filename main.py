@@ -1196,12 +1196,61 @@ class AppleTrackProgressWidget(QWidget):
         self.dur_sec = 0.0
         self._dragging = False
         self._hovered = False
+        self._rewind_active = False
+        self._rewind_start_time = 0.0
+        self._rewind_duration = 0.42
+        self._rewind_from_ratio = 0.0
+        self._rewind_to_ratio = 0.0
+        self._rewind_visual_ratio = 0.0
+        self._rewind_from_pos = 0.0
+        self._rewind_to_pos = 0.0
+        self._rewind_timer = QTimer(self)
+        self._rewind_timer.timeout.connect(self._tick_rewind)
         self.setMouseTracking(True)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
 
+    def _tick_rewind(self):
+        raw_t = min(1.0, max(0.0, (time.time() - self._rewind_start_time) / self._rewind_duration))
+        # Smooth cubic ease-out reverse sweep settling gently at start
+        ease = 1.0 - pow(1.0 - raw_t, 3.0)
+        self._rewind_visual_ratio = self._rewind_from_ratio + (self._rewind_to_ratio - self._rewind_from_ratio) * ease
+        self.pos_sec = self._rewind_from_pos + (self._rewind_to_pos - self._rewind_from_pos) * ease
+        if raw_t >= 1.0:
+            self._rewind_active = False
+            self._rewind_timer.stop()
+            self.pos_sec = self._rewind_to_pos
+            self._rewind_visual_ratio = self._rewind_to_ratio
+        self.update()
+
+    def start_rewind(self, target_pos, new_dur):
+        old_ratio = self._rewind_visual_ratio if self._rewind_active else (max(0.0, min(1.0, self.pos_sec / self.dur_sec)) if self.dur_sec > 0.0 else 0.0)
+        old_pos = max(0.0, float(self.pos_sec))
+        self.dur_sec = max(0.0, float(new_dur))
+        tgt = max(0.0, min(self.dur_sec, float(target_pos))) if self.dur_sec > 0.0 else 0.0
+        new_ratio = (tgt / self.dur_sec) if self.dur_sec > 0.0 else 0.0
+
+        if self._dragging or old_ratio <= new_ratio + 0.02:
+            self._rewind_active = False
+            if self._rewind_timer.isActive():
+                self._rewind_timer.stop()
+            self.pos_sec = tgt
+            self.update()
+            return
+
+        self._rewind_from_ratio = old_ratio
+        self._rewind_to_ratio = new_ratio
+        self._rewind_visual_ratio = old_ratio
+        self._rewind_from_pos = old_pos
+        self._rewind_to_pos = tgt
+        self._rewind_active = True
+        self._rewind_start_time = time.time()
+        if not self._rewind_timer.isActive():
+            self._rewind_timer.start(16)
+        self.update()
+
     def set_timeline(self, pos_sec, dur_sec):
         self.dur_sec = max(0.0, float(dur_sec))
-        if not self._dragging:
+        if not self._dragging and not self._rewind_active:
             pos_val = max(0.0, float(pos_sec))
             self.pos_sec = min(self.dur_sec, pos_val) if self.dur_sec > 0.0 else 0.0
         self.update()
@@ -1256,6 +1305,9 @@ class AppleTrackProgressWidget(QWidget):
 
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton and self.dur_sec > 0.0:
+            if self._rewind_active:
+                self._rewind_active = False
+                self._rewind_timer.stop()
             self._dragging = True
             self.pos_sec = self._pos_from_x(e.position().x())
             self.update()
@@ -1302,7 +1354,7 @@ class AppleTrackProgressWidget(QWidget):
         cy = h / 2.0
 
         w, bar_x, bar_w, tw, time_str, font, fm = self._layout_metrics()
-        active_scrub = self._hovered or self._dragging
+        active_scrub = self._hovered or self._dragging or self._rewind_active
         bar_h = 4.2 if active_scrub else 3.0
         bar_r = bar_h / 2.0
 
@@ -1315,7 +1367,10 @@ class AppleTrackProgressWidget(QWidget):
         p.setBrush(QColor(82, 82, 91, 200) if active_scrub else QColor(63, 63, 70, 170))
         p.drawPath(track_clip)
 
-        ratio = max(0.0, min(1.0, self.pos_sec / self.dur_sec)) if self.dur_sec > 0.0 else 0.0
+        if self._rewind_active:
+            ratio = max(0.0, min(1.0, self._rewind_visual_ratio))
+        else:
+            ratio = max(0.0, min(1.0, self.pos_sec / self.dur_sec)) if self.dur_sec > 0.0 else 0.0
         fill_w = bar_w * ratio
         if fill_w > 0.25:
             p.save()
@@ -2422,16 +2477,26 @@ class AppleDynamicNotch(QWidget):
             self._tl_anchor_pos = 0.0
             self._tl_anchor_ts = now
             self._tl_dur = 0.0
+            rewind_trigger = False
         elif dragging or seek_holding:
             self._tl_dur = rep_dur
             self.m_progress_widget.dur_sec = rep_dur
+            rewind_trigger = False
         elif song_changed or status != "Playing" or self._tl_dur <= 0.0:
+            prev_dur = self._tl_dur
             self._tl_anchor_pos = rep_pos
             self._tl_anchor_ts = now
             self._tl_dur = rep_dur
+            rewind_trigger = bool(
+                song_changed
+                and prev_dur > 0.0
+                and rep_dur > 0.0
+                and (cur_est / prev_dur) > ((rep_pos / rep_dur) + 0.02)
+            )
         else:
             # Smooth monotonic resync: never jump backward for tiny timer/WinRT phase skew
             delta = rep_pos - cur_est
+            rewind_trigger = bool(delta < -2.5 and rep_dur > 0.0)
             if abs(delta) > 1.8:
                 self._tl_anchor_pos = rep_pos
             else:
@@ -2443,7 +2508,9 @@ class AppleDynamicNotch(QWidget):
             self._last_song_title = title
             self.m_title.setText(title[:32])
             self.m_artist.setText(artist[:36])
-            if not dragging and not seek_holding:
+            if rewind_trigger:
+                self.m_progress_widget.start_rewind(rep_pos, self._tl_dur)
+            elif not dragging and not seek_holding:
                 self.m_progress_widget.set_timeline(self._current_timeline_pos(), self._tl_dur)
             if status == "Playing":
                 self.play_btn.set_icon_type("pause")
