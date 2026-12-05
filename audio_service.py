@@ -54,17 +54,50 @@ class AudioController(QObject):
         super().__init__()
         self.endpoint = None
         self.peak_meter = None
+        self._endpoint_id = None
         self._peak_meters = []
         self._enumerator = None
         self._last_meter_refresh = 0.0
         self._cb = None
         self.init_pycaw()
 
+    def _bind_default_endpoint(self):
+        """Binds (or re-binds on device connect/disconnect) the default playback volume endpoint."""
+        try:
+            device = AudioUtilities.GetSpeakers()
+            new_id = getattr(device, "id", None)
+            if new_id and new_id == self._endpoint_id and self.endpoint is not None:
+                return
+            self.cleanup()
+            self._endpoint_id = new_id
+            if hasattr(device, "EndpointVolume"):
+                self.endpoint = device.EndpointVolume
+                try:
+                    self._cb = AudioEndpointVolumeCallback(self._on_notify)
+                    self.endpoint.RegisterControlChangeNotify(self._cb)
+                except Exception as ex:
+                    print(f"RegisterControlChangeNotify warning: {ex}")
+            else:
+                self.endpoint = None
+            if hasattr(device, "_dev") and device._dev:
+                meter = device._dev.Activate(IAudioMeterInformation._iid_, 7, None)
+                self.peak_meter = meter.QueryInterface(IAudioMeterInformation)
+            else:
+                self.peak_meter = None
+            if self.endpoint is not None:
+                self._on_notify(self.get_volume(), self.get_mute())
+        except Exception as e:
+            print(f"Pycaw bind warning: {e}")
+            self.endpoint = None
+            self.peak_meter = None
+            self._endpoint_id = None
+
     def _refresh_peak_meters(self):
         meters = []
         try:
             if self._enumerator is None:
                 self._enumerator = AudioUtilities.GetDeviceEnumerator()
+            self._bind_default_endpoint()
             col = self._enumerator.EnumAudioEndpoints(0, 1)  # eRender, DEVICE_STATE_ACTIVE
             cnt = col.GetCount()
             for idx in range(cnt):
@@ -82,22 +115,6 @@ class AudioController(QObject):
         self._last_meter_refresh = time.time()
 
     def init_pycaw(self):
-        try:
-            device = AudioUtilities.GetSpeakers()
-            if hasattr(device, "EndpointVolume"):
-                self.endpoint = device.EndpointVolume
-                try:
-                    self._cb = AudioEndpointVolumeCallback(self._on_notify)
-                    self.endpoint.RegisterControlChangeNotify(self._cb)
-                except Exception as ex:
-                    print(f"RegisterControlChangeNotify warning: {ex}")
-            if hasattr(device, "_dev") and device._dev:
-                meter = device._dev.Activate(IAudioMeterInformation._iid_, 7, None)
-                self.peak_meter = meter.QueryInterface(IAudioMeterInformation)
-        except Exception as e:
-            print(f"Pycaw init warning: {e}")
-            self.endpoint = None
-            self.peak_meter = None
         self._refresh_peak_meters()
 
     def _on_notify(self, vol, is_muted):
@@ -112,11 +129,12 @@ class AudioController(QObject):
                 self.endpoint.UnregisterControlChangeNotify(self._cb)
             except Exception:
                 pass
+        self._cb = None
 
     def get_peak_value(self):
         # Fast cached read across ALL active render endpoints (Speakers + Bluetooth + USB)
         now = time.time()
-        if not self._peak_meters or (now - self._last_meter_refresh) > 3.5:
+        if (now - self._last_meter_refresh) > 3.0:
             self._refresh_peak_meters()
         best = 0.0
         needs_refresh = False

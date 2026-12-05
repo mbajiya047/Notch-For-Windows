@@ -18,17 +18,32 @@ try {
 
     $script:cachedMgr = $null
 
+    function Get-TargetSession {
+        if ($null -eq $script:cachedMgr) {
+            $op = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()
+            $task = $asTaskM.Invoke($null, @($op))
+            $task.Wait(1200) | Out-Null
+            $script:cachedMgr = $task.Result
+        }
+        if ($null -eq $script:cachedMgr) { return $null }
+
+        $sessions = $script:cachedMgr.GetSessions()
+        if ($sessions) {
+            foreach ($s in $sessions) {
+                try {
+                    $pbInfo = $s.GetPlaybackInfo()
+                    if ($pbInfo -and "$($pbInfo.PlaybackStatus)" -eq "Playing") {
+                        return $s
+                    }
+                } catch {}
+            }
+        }
+        return $script:cachedMgr.GetCurrentSession()
+    }
+
     function Get-MediaLine {
         try {
-            if ($null -eq $script:cachedMgr) {
-                $op = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()
-                $task = $asTaskM.Invoke($null, @($op))
-                $task.Wait(1200) | Out-Null
-                $script:cachedMgr = $task.Result
-            }
-            if ($null -eq $script:cachedMgr) { return "NO_SESSION" }
-
-            $sess = $script:cachedMgr.GetCurrentSession()
+            $sess = Get-TargetSession
             if ($null -eq $sess) { return "NO_SESSION" }
 
             $pb = $sess.GetPlaybackInfo()
@@ -101,14 +116,7 @@ try {
     function Set-MediaPosition {
         param([double]$targetSec)
         try {
-            if ($null -eq $script:cachedMgr) {
-                $op = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()
-                $task = $asTaskM.Invoke($null, @($op))
-                $task.Wait(1200) | Out-Null
-                $script:cachedMgr = $task.Result
-            }
-            if ($null -eq $script:cachedMgr) { return "SEEK_ERR" }
-            $sess = $script:cachedMgr.GetCurrentSession()
+            $sess = Get-TargetSession
             if ($null -eq $sess) { return "SEEK_ERR" }
 
             $clampedSec = [Math]::Max(0.0, $targetSec)

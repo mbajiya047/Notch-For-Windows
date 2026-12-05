@@ -1,7 +1,7 @@
 {
-  "version": "1.1.1",
+  "version": "1.1.2",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "7d3ac8ef5bf30161fa552d883317850b804d3b08be8fc016501f9b8ac7cfafd9",
-  "notes": "Fix music waveform visualizer for Bluetooth & active media playback"
+  "sha256": "4262d5ef2285b321e6c4befb341eedb01defdae72002c16f05ac216f2c1eecf5",
+  "notes": "Always flow music wave across connected/disconnected devices & hot-swap audio endpoints"
 }

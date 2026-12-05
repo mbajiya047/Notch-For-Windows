@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from PyQt6.QtCore import QThread, pyqtSignal
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 GITHUB_API_MANIFEST_URL = "https://api.github.com/repos/mbajiya047/Notch-For-Windows/contents/version.json"
 VERSION_MANIFEST_URL = "https://raw.githubusercontent.com/mbajiya047/Notch-For-Windows/main/version.json"
 DEFAULT_DOWNLOAD_URL = "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe"

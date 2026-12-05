@@ -611,13 +611,15 @@ class AppleWaveformWidget(QWidget):
 
         if is_audio_active:
             t = time.time() * 9.0
-            eff_peak = max(peak_val * 1.15, 0.36 if is_media_playing else 0.0)
+            eff_peak = max(peak_val * 1.15, 0.64 if is_media_playing else 0.0)
             phases = [0.0, 0.6, 1.2, 1.8, 2.4, 3.0, 3.6, 4.2, 4.8, 5.4]
             targets = []
             for i, base_p in enumerate(self.PROFILE):
-                jitter = 0.80 + 0.24 * math.sin(t + phases[i])
-                h = 2.4 + (eff_peak * 11.4 * base_p * jitter)
-                targets.append(max(2.4, min(14.0, h)))
+                w1 = math.sin(t + phases[i])
+                w2 = math.sin(t * 1.45 - phases[i] * 0.7)
+                pulse = 0.56 + 0.44 * (0.65 * w1 + 0.35 * w2 + 1.0) * 0.5
+                h = 2.6 + (eff_peak * 11.4 * base_p * pulse)
+                targets.append(max(2.6, min(14.0, h)))
         else:
             if self.gradient_mode:
                 # Subtle cyan-violet resting wave silhouette matching the front pill mockup
