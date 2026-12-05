@@ -1,7 +1,7 @@
 {
-  "version": "1.1.2",
+  "version": "1.1.3",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "4262d5ef2285b321e6c4befb341eedb01defdae72002c16f05ac216f2c1eecf5",
-  "notes": "Always flow music wave across connected/disconnected devices & hot-swap audio endpoints"
+  "sha256": "1088117083d640ececa16f7b5d3d8c2c7049cfca91442dd877a61a78090a40c8",
+  "notes": "Fix stuck-open notch when cursor moves away after hover, slider drags, or actions"
 }

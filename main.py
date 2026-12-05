@@ -1926,6 +1926,8 @@ class AppleDynamicNotch(QWidget):
         self._latest_update_info = None
         self._update_checker = None
         self._update_downloader = None
+        self._outside_since = None
+        self._programmatic_open_until = 0.0
         self.is_pinned = False
         self.last_ac_status = None
         self.has_active_media = False
@@ -2871,6 +2873,9 @@ class AppleDynamicNotch(QWidget):
         ):
             self.m_progress_widget.set_timeline(self._current_timeline_pos(), getattr(self, "_tl_dur", 0.0))
 
+        # Auto-collapse reliably whenever cursor leaves notch (prevents stuck-open states)
+        self._sync_auto_collapse(cursor_pos)
+
         # Refresh animated border lights (converging from left & right to mid)
         self.update()
 
@@ -2948,9 +2953,62 @@ class AppleDynamicNotch(QWidget):
         self.anim.finished.connect(on_anim_finished)
         self.anim.start()
 
-    def expand_to_notch(self):
+    def _is_cursor_inside_notch(self, global_pos=None):
+        pos = global_pos if global_pos is not None else QCursor.pos()
+        local_pos = self.mapFromGlobal(pos)
+        if self.current_state == self.STATE_EXPANDED:
+            pw = max(self._current_size.width(), self.EXPANDED_W)
+            target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (2, 3) else self.EXPANDED_H
+            ph = max(self._current_size.height(), target_h)
+        else:
+            pw = max(self._current_size.width(), self.COLLAPSED_W)
+            ph = max(self._current_size.height(), self.COLLAPSED_H)
+        px = (self.width() - pw) // 2
+        return QRect(px - 4, -8, pw + 8, ph + 12).contains(local_pos)
+
+    def _sync_auto_collapse(self, cursor_pos=None):
+        if self.current_state != self.STATE_EXPANDED or self.is_pinned:
+            self._outside_since = None
+            return
+        now = time.time()
+        dragging = (
+            self.c_bright_slider.isSliderDown()
+            or self.c_vol_slider.isSliderDown()
+            or getattr(self.m_progress_widget, "_dragging", False)
+        )
+        if dragging:
+            self._outside_since = None
+            self._programmatic_open_until = 0.0
+            if self.collapse_timer.isActive():
+                self.collapse_timer.stop()
+            return
+
+        if self._is_cursor_inside_notch(cursor_pos):
+            self._outside_since = None
+            self._programmatic_open_until = 0.0
+            if self.collapse_timer.isActive():
+                self.collapse_timer.stop()
+            return
+
+        if now < getattr(self, "_programmatic_open_until", 0.0):
+            return
+
+        if self._outside_since is None:
+            self._outside_since = now
+        elif (now - self._outside_since) >= 0.18:
+            self._outside_since = None
+            if self.collapse_timer.isActive():
+                self.collapse_timer.stop()
+            self.collapse_to_idle()
+
+    def expand_to_notch(self, by_hover=False):
+        self._outside_since = None
         if self.collapse_timer.isActive():
             self.collapse_timer.stop()
+        if not by_hover and not self._is_cursor_inside_notch():
+            self._programmatic_open_until = time.time() + 2.0
+        else:
+            self._programmatic_open_until = 0.0
         target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (2, 3) else self.EXPANDED_H
         if self.active_island_mode == 2:
             vol = self.audio.get_volume()
@@ -2975,6 +3033,8 @@ class AppleDynamicNotch(QWidget):
     def collapse_to_idle(self):
         if self.is_pinned:
             return
+        self._outside_since = None
+        self._programmatic_open_until = 0.0
         self.transition_to(
             self.COLLAPSED_W, self.COLLAPSED_H, self.COLLAPSED_RADIUS,
             self.STATE_COLLAPSED, 0
@@ -2986,7 +3046,7 @@ class AppleDynamicNotch(QWidget):
 
     def on_hotkey_triggered(self):
         if self.current_state == self.STATE_COLLAPSED:
-            self.expand_to_notch()
+            self.expand_to_notch(by_hover=False)
             self.activateWindow()
             self.raise_()
         else:
@@ -2994,32 +3054,28 @@ class AppleDynamicNotch(QWidget):
 
     # --- Mouse Events ---
     def enterEvent(self, event):
+        self._outside_since = None
         if self.collapse_timer.isActive():
             self.collapse_timer.stop()
+        if self.current_state == self.STATE_COLLAPSED and not self._is_cursor_inside_notch():
+            super().enterEvent(event)
+            return
+        self._programmatic_open_until = 0.0
         if hasattr(self, "c_face_widget"):
             self.c_face_widget.trigger_hover()
         if hasattr(self, "exp_face_widget"):
             self.exp_face_widget.trigger_hover()
         if self.current_state != self.STATE_EXPANDED:
-            self.expand_to_notch()
+            self.expand_to_notch(by_hover=True)
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        # Only collapse if the cursor has ACTUALLY left the active pill boundary
-        cursor_pos = self.mapFromGlobal(QCursor.pos())
-        pw = self._current_size.width()
-        ph = self._current_size.height()
-        px = (self.width() - pw) // 2
-        if QRect(px - 2, 0, pw + 4, ph + 4).contains(cursor_pos):
-            super().leaveEvent(event)
-            return
-
-        # Do not collapse while user is searching clips
-        if hasattr(self, "clip_search") and self.clip_search.hasFocus():
+        if self._is_cursor_inside_notch():
             super().leaveEvent(event)
             return
 
         if not self.is_pinned and self.current_state == self.STATE_EXPANDED:
+            self._programmatic_open_until = 0.0
             # Snappy 180ms buffer: quick response without accidental jitter
             self.collapse_timer.start(180)
         super().leaveEvent(event)
@@ -3027,7 +3083,7 @@ class AppleDynamicNotch(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             if self.current_state == self.STATE_COLLAPSED:
-                self.expand_to_notch()
+                self.expand_to_notch(by_hover=True)
         super().mousePressEvent(event)
 
     def get_border_light_gradient(self, w):
