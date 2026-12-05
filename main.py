@@ -36,7 +36,6 @@ if current_dir not in sys.path:
 
 # Import internal services
 import database as db
-from ai_service import LocalAIService, AIStreamWorker
 from audio_service import AudioController, MediaInfoWorker
 from display_service import DisplayController
 from network_service import NetworkController
@@ -830,16 +829,6 @@ class AppleIconButton(QPushButton):
             path.lineTo(cx + s, cy + 1.8)
             p.drawPath(path)
 
-        elif self.icon_type == 'send':
-            s = 4.5
-            path = QPainterPath()
-            path.moveTo(cx - s * 0.8, cy - s * 0.9)
-            path.lineTo(cx + s * 1.1, cy)
-            path.lineTo(cx - s * 0.8, cy + s * 0.9)
-            path.lineTo(cx - s * 0.3, cy)
-            path.closeSubpath()
-            p.drawPath(path)
-
         elif self.icon_type == 'copy':
             p.setPen(QPen(fg, 1.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -956,16 +945,6 @@ class AppleChipButton(QPushButton):
             beam.lineTo(2.3, 3.0)
             beam.closeSubpath()
             p.drawPath(beam)
-
-        elif self.icon_type == 'ai':
-            s = 4.0
-            path = QPainterPath()
-            path.moveTo(ix + 3.5, iy - s)
-            path.quadTo(ix + 3.5, iy, ix + 3.5 + s, iy)
-            path.quadTo(ix + 3.5, iy, ix + 3.5, iy + s)
-            path.quadTo(ix + 3.5, iy, ix + 3.5 - s, iy)
-            path.quadTo(ix + 3.5, iy, ix + 3.5, iy - s)
-            p.drawPath(path)
 
         elif self.icon_type == 'clips':
             p.translate(ix, iy - 5.0)
@@ -1304,33 +1283,6 @@ class AppleVolumeHUD(QWidget):
         p.setFont(font)
         p.setPen(fg)
         p.drawText(QRectF(16.0, 0, 120, 16), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f'Volume {self.vol}%')
-
-
-class AppleSparkleWidget(QWidget):
-    def __init__(self, size=16, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(size, size)
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        cx, cy = self.width() / 2.0, self.height() / 2.0
-        s = self.width() * 0.42
-
-        path = QPainterPath()
-        path.moveTo(cx, cy - s)
-        path.quadTo(cx, cy, cx + s, cy)
-        path.quadTo(cx, cy, cx, cy + s)
-        path.quadTo(cx, cy, cx - s, cy)
-        path.quadTo(cx, cy, cx, cy - s)
-
-        p.setPen(Qt.PenStyle.NoPen)
-        grad = QLinearGradient(0, 0, self.width(), self.height())
-        grad.setColorAt(0.0, QColor(244, 114, 182))
-        grad.setColorAt(0.5, QColor(167, 139, 250))
-        grad.setColorAt(1.0, QColor(96, 165, 250))
-        p.setBrush(QBrush(grad))
-        p.drawPath(path)
 
 
 class AppleVectorIconWidget(QWidget):
@@ -1769,7 +1721,7 @@ class AppleDynamicNotch(QWidget):
         self._current_radius = self.COLLAPSED_RADIUS
         self._current_size = QSize(self.COLLAPSED_W, self.COLLAPSED_H)
 
-        self.active_island_mode = 0  # 0=Music, 1=AI, 2=Clipboard, 3=Quick Controls
+        self.active_island_mode = 0  # 0=Music, 1=Clipboard, 2=Quick Controls
         self.is_pinned = False
         self.last_ac_status = None
         self.has_active_media = False
@@ -1788,8 +1740,6 @@ class AppleDynamicNotch(QWidget):
         self.display = DisplayController()
         self.network = NetworkController()
         self.clipboard_svc = ClipboardService()
-        self.ai = LocalAIService(endpoint=db.get_setting("ollama_url", "http://localhost:11434"))
-        self.ai_worker = None
 
         # Setup Window Properties
         self.setWindowFlags(
@@ -1810,7 +1760,6 @@ class AppleDynamicNotch(QWidget):
         self.display.brightness_changed.connect(self.on_system_brightness_changed)
         self.network.status_updated.connect(self.on_network_status_updated)
         self.network.refresh_async()
-        self.ai.status_changed.connect(self.on_ai_status_changed)
 
         # Media Worker Thread
         self.media_worker = MediaInfoWorker()
@@ -1838,14 +1787,9 @@ class AppleDynamicNotch(QWidget):
         self.media_poll_timer.timeout.connect(self.poll_media_session)
         self.media_poll_timer.start(900)
 
-        self.ai_check_timer = QTimer(self)
-        self.ai_check_timer.timeout.connect(self.check_ai_status)
-        self.ai_check_timer.start(5000)
-
         # Initial data sync
         self.update_system_stats(initial=True)
         self.poll_media_session()
-        self.check_ai_status()
 
     # --- Geometry Property for Continuous Centering Animation ---
     def get_notch_size(self):
@@ -1994,7 +1938,7 @@ class AppleDynamicNotch(QWidget):
         top_bar.setSpacing(5)
 
         self.mode_chips = []
-        chips_meta = [("music", "Music", 72, 0), ("ai", "AI", 50, 1), ("clips", "Clips", 64, 2), ("controls", "Controls", 82, 3)]
+        chips_meta = [("music", "Music", 76, 0), ("clips", "Clips", 68, 1), ("controls", "Controls", 86, 2)]
         for icon_type, label, width_px, idx in chips_meta:
             btn = AppleChipButton(icon_type, label)
             btn.setFixedWidth(width_px)
@@ -2034,7 +1978,6 @@ class AppleDynamicNotch(QWidget):
         exp_layout.addWidget(self.island_stack)
 
         self.setup_music_island()
-        self.setup_ai_island()
         self.setup_clipboard_island()
         self.setup_controls_island()
 
@@ -2046,8 +1989,8 @@ class AppleDynamicNotch(QWidget):
         for idx, chip in enumerate(self.mode_chips):
             chip.set_active(idx == mode_idx)
 
-        target_h = self.EXPANDED_CONTROLS_H if mode_idx == 3 else self.EXPANDED_H
-        self.island_stack.setFixedHeight(108 if mode_idx == 3 else 50)
+        target_h = self.EXPANDED_CONTROLS_H if mode_idx == 2 else self.EXPANDED_H
+        self.island_stack.setFixedHeight(108 if mode_idx == 2 else 50)
         self.expanded_view.setFixedSize(self.EXPANDED_W, target_h)
         if self.current_state == self.STATE_EXPANDED and self._current_size.height() != target_h:
             self.transition_to(
@@ -2055,9 +1998,7 @@ class AppleDynamicNotch(QWidget):
                 self.STATE_EXPANDED, 1
             )
 
-        if mode_idx == 1:
-            QTimer.singleShot(50, self.ai_island_input.setFocus)
-        elif mode_idx == 3:
+        if mode_idx == 2:
             vol = self.audio.get_volume()
             if not self.c_vol_slider.isSliderDown():
                 self.c_vol_slider.blockSignals(True)
@@ -2150,115 +2091,7 @@ class AppleDynamicNotch(QWidget):
         QTimer.singleShot(250, self.poll_media_session)
 
     # ==========================================
-    # ISLAND MODE 1: APPLE INTELLIGENCE (LOCAL AI)
-    # ==========================================
-    def setup_ai_island(self):
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(2, 0, 2, 2)
-        layout.setSpacing(4)
-
-        # Input Row
-        input_row = QHBoxLayout()
-        input_row.setSpacing(6)
-
-        ai_glyph = AppleSparkleWidget(size=18)
-        input_row.addWidget(ai_glyph)
-
-        self.ai_island_input = QLineEdit()
-        self.ai_island_input.setPlaceholderText("Ask local AI... (Press Enter)")
-        self.ai_island_input.setFixedHeight(26)
-        self.ai_island_input.setStyleSheet("""
-            QLineEdit {
-                background: #18181B; color: #FFFFFF; font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
-                border: 1px solid #3F3F46; border-radius: 13px; padding: 0 10px; font-size: 11px; font-weight: 500;
-            }
-            QLineEdit:focus { border: 1px solid #818CF8; }
-        """)
-        self.ai_island_input.returnPressed.connect(self.send_ai_prompt)
-        input_row.addWidget(self.ai_island_input, stretch=1)
-
-        self.ai_send_btn = AppleIconButton("send", size=26, bg_color=QColor(99, 102, 241), fg_color=QColor(255, 255, 255))
-        self.ai_send_btn.clicked.connect(self.send_ai_prompt)
-        input_row.addWidget(self.ai_send_btn)
-
-        layout.addLayout(input_row)
-
-        # AI Response Preview / Streaming Ticker
-        resp_row = QHBoxLayout()
-        resp_row.setSpacing(6)
-
-        self.ai_response_label = QLabel("Apple Intelligence ready • Powered by Ollama")
-        self.ai_response_label.setStyleSheet("color: #E4E4E7; font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 11px; font-weight: 600;")
-        resp_row.addWidget(self.ai_response_label, stretch=1)
-
-        copy_ai_btn = QPushButton("Copy")
-        copy_ai_btn.setFixedSize(44, 20)
-        copy_ai_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        copy_ai_btn.setStyleSheet("""
-            QPushButton {
-                background: #27272A; color: #E4E4E7; border: 1px solid #3F3F46;
-                border-radius: 4px; font-size: 10px; font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; font-weight: 600;
-            }
-            QPushButton:hover { background: #3F3F46; color: #FFFFFF; }
-        """)
-        copy_ai_btn.clicked.connect(self.copy_current_ai_response)
-        resp_row.addWidget(copy_ai_btn)
-
-        layout.addLayout(resp_row)
-        self.island_stack.addWidget(page)
-
-    def send_ai_prompt(self):
-        prompt = self.ai_island_input.text().strip()
-        if not prompt:
-            return
-
-        self.ai_island_input.clear()
-        self.ai_response_label.setText("Thinking...")
-        self.ai_response_label.setStyleSheet("color: #818CF8; font-size: 11px; font-weight: 600;")
-
-        if not self.ai.is_connected:
-            self.ai_response_label.setText("Local AI Offline • Run 'ollama serve'")
-            self.ai_response_label.setStyleSheet("color: #EF4444; font-size: 11px; font-weight: 600;")
-            return
-
-        model = self.ai.current_model or "llama3"
-        self.current_ai_text = ""
-
-        self.ai_worker = AIStreamWorker(self.ai.endpoint, model, prompt)
-        self.ai_worker.chunk_received.connect(self.on_ai_chunk)
-        self.ai_worker.generation_finished.connect(self.on_ai_finished)
-        self.ai_worker.generation_error.connect(self.on_ai_error)
-        self.ai_worker.start()
-
-    def on_ai_chunk(self, chunk):
-        self.current_ai_text += chunk
-        clean_preview = self.current_ai_text.replace("\n", " ").strip()
-        if len(clean_preview) > 58:
-            clean_preview = "..." + clean_preview[-55:]
-        self.ai_response_label.setText(clean_preview)
-        self.ai_response_label.setStyleSheet("color: #F4F4F5; font-size: 11px; font-weight: 600;")
-
-    def on_ai_finished(self, full_text):
-        self.current_ai_text = full_text
-        clean_preview = full_text.replace("\n", " ").strip()
-        if len(clean_preview) > 60:
-            clean_preview = clean_preview[:57] + "..."
-        self.ai_response_label.setText(f"AI: {clean_preview}")
-        self.ai_response_label.setStyleSheet("color: #34D399; font-size: 11px; font-weight: 600;")
-        db.add_chat_message("ai", full_text)
-
-    def on_ai_error(self, err):
-        self.ai_response_label.setText(f"Error: {err[:50]}")
-        self.ai_response_label.setStyleSheet("color: #EF4444; font-size: 11px; font-weight: 600;")
-
-    def copy_current_ai_response(self):
-        if hasattr(self, "current_ai_text") and self.current_ai_text:
-            self.clipboard_svc.copy_text(self.current_ai_text)
-            self.ai_response_label.setText("✓ Copied AI response to clipboard!")
-
-    # ==========================================
-    # ISLAND MODE 2: CLIPBOARD ISLAND
+    # ISLAND MODE 1: CLIPBOARD ISLAND
     # ==========================================
     def setup_clipboard_island(self):
         page = QWidget()
@@ -2294,16 +2127,6 @@ class AppleDynamicNotch(QWidget):
         self.copy_again_btn.clicked.connect(self.copy_latest_clip)
         actions.addWidget(self.copy_again_btn)
 
-        summarize_btn = QPushButton("Summarize")
-        summarize_btn.setFixedHeight(23)
-        summarize_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        summarize_btn.setStyleSheet("""
-            QPushButton { background: #27272A; color: #E0E7FF; border: 1px solid #3F3F46; border-radius: 11px; font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; font-size: 10.5px; font-weight: 700; padding: 0 10px; }
-            QPushButton:hover { background: #3F3F46; color: #FFF; }
-        """)
-        summarize_btn.clicked.connect(self.summarize_latest_clip)
-        actions.addWidget(summarize_btn)
-
         layout.addLayout(actions)
         self.island_stack.addWidget(page)
         self.update_clipboard_island_view()
@@ -2332,15 +2155,8 @@ class AppleDynamicNotch(QWidget):
             self.copy_again_btn.setText("Copied!")
             QTimer.singleShot(1000, lambda: self.copy_again_btn.setText("Copy"))
 
-    def summarize_latest_clip(self):
-        items = db.get_clipboard_items(limit=1)
-        if items:
-            self.switch_island_mode(1)
-            self.ai_island_input.setText(f"Summarize concisely:\n\"{items[0]['content']}\"")
-            self.send_ai_prompt()
-
     # ==========================================
-    # ISLAND MODE 3: QUICK CONTROLS HUD (Control Center)
+    # ISLAND MODE 2: QUICK CONTROLS HUD (Control Center)
     # ==========================================
     def setup_controls_island(self):
         page = QWidget()
@@ -2530,14 +2346,6 @@ class AppleDynamicNotch(QWidget):
         # Refresh animated border lights (converging from left & right to mid)
         self.update()
 
-    def check_ai_status(self):
-        threading_check = threading.Thread(target=self.ai.check_connection, daemon=True)
-        threading_check.start()
-
-    def on_ai_status_changed(self, status, msg, models):
-        # Local AI status handled cleanly
-        pass
-
     def update_system_stats(self, initial=False):
         now = QTime.currentTime().toString("hh:mm")
         self.c_clock_widget.set_time(now)
@@ -2553,7 +2361,7 @@ class AppleDynamicNotch(QWidget):
                 self._track_pos_sec = pos + 1
                 self.m_progress_widget.set_timeline(self._track_pos_sec, dur)
 
-        if self.active_island_mode == 3 and not self.c_vol_slider.isSliderDown():
+        if self.active_island_mode == 2 and not self.c_vol_slider.isSliderDown():
             vol = self.audio.get_volume()
             if self.c_vol_slider.value() != vol:
                 self.c_vol_slider.blockSignals(True)
@@ -2562,7 +2370,7 @@ class AppleDynamicNotch(QWidget):
                 self.m_vol_hud.set_volume(vol)
 
         # Frequent automatic network/radio sync while Controls panel is visible (every 2s via warm daemon)
-        if self.active_island_mode == 3 and self.current_state == self.STATE_EXPANDED:
+        if self.active_island_mode == 2 and self.current_state == self.STATE_EXPANDED:
             self._net_tick = getattr(self, "_net_tick", 0) + 1
             if self._net_tick >= 2:
                 self._net_tick = 0
@@ -2622,8 +2430,8 @@ class AppleDynamicNotch(QWidget):
     def expand_to_notch(self):
         if self.collapse_timer.isActive():
             self.collapse_timer.stop()
-        target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode == 3 else self.EXPANDED_H
-        if self.active_island_mode == 3:
+        target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode == 2 else self.EXPANDED_H
+        if self.active_island_mode == 2:
             vol = self.audio.get_volume()
             if not self.c_vol_slider.isSliderDown():
                 self.c_vol_slider.blockSignals(True)
@@ -2658,10 +2466,8 @@ class AppleDynamicNotch(QWidget):
     def on_hotkey_triggered(self):
         if self.current_state == self.STATE_COLLAPSED:
             self.expand_to_notch()
-            self.switch_island_mode(1)
             self.activateWindow()
             self.raise_()
-            self.ai_island_input.setFocus()
         else:
             self.collapse_to_idle()
 
@@ -2687,10 +2493,7 @@ class AppleDynamicNotch(QWidget):
             super().leaveEvent(event)
             return
 
-        # Do not collapse while user is typing in the AI prompt or searching clips
-        if hasattr(self, "ai_island_input") and self.ai_island_input.hasFocus():
-            super().leaveEvent(event)
-            return
+        # Do not collapse while user is searching clips
         if hasattr(self, "clip_search") and self.clip_search.hasFocus():
             super().leaveEvent(event)
             return
@@ -2831,7 +2634,7 @@ class AppleDynamicNotch(QWidget):
             painter.drawLine(QPointF(px + pw * 0.42, ph - 0.8), QPointF(px + pw * 0.58, ph - 0.8))
 
 
-class WindowsNotchAIApp:
+class DynamicNotchApp:
     def __init__(self):
         # PassThrough scale factor rounding policy prevents fractional scaling blur on 125%/150% screens
         QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
@@ -2849,7 +2652,7 @@ class WindowsNotchAIApp:
 
     def setup_tray(self):
         self.tray = QSystemTrayIcon(self.app_icon, self.app)
-        self.tray.setToolTip("Apple Dynamic Notch for Windows")
+        self.tray.setToolTip("DynamicNotch — Windows Dynamic Island")
 
         menu = QMenu()
 
@@ -2857,17 +2660,17 @@ class WindowsNotchAIApp:
         open_action.triggered.connect(self.notch.expand_to_notch)
         menu.addAction(open_action)
 
-        ai_action = QAction("AI Mode", self.app)
-        ai_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(1)))
-        menu.addAction(ai_action)
-
         music_action = QAction("Music Mode", self.app)
         music_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(0)))
         menu.addAction(music_action)
 
         clip_action = QAction("Clipboard", self.app)
-        clip_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(2)))
+        clip_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(1)))
         menu.addAction(clip_action)
+
+        controls_action = QAction("Controls", self.app)
+        controls_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(2)))
+        menu.addAction(controls_action)
 
         menu.addSeparator()
 
@@ -2904,5 +2707,5 @@ class WindowsNotchAIApp:
 
 
 if __name__ == "__main__":
-    app_instance = WindowsNotchAIApp()
+    app_instance = DynamicNotchApp()
     sys.exit(app_instance.run())

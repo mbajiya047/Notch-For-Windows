@@ -2,7 +2,7 @@ import sys
 import os
 import winreg
 
-APP_NAME = "WindowsNotchAI"
+APP_NAME = "DynamicNotch"
 REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 def get_executable_path():

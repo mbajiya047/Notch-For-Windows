@@ -7,9 +7,6 @@ DB_PATH = os.path.join(os.path.dirname(__file__), "notch_data.db")
 
 DEFAULT_SETTINGS = {
     "theme": "dark",
-    "ollama_url": "http://localhost:11434",
-    "ollama_model": "llama3",
-    "ai_enabled": "1",
     "hotkey": "ctrl+space",
     "start_with_windows": "0",
     "clipboard_enabled": "1",
@@ -50,16 +47,6 @@ def init_db():
             content_type TEXT NOT NULL,
             is_pinned INTEGER DEFAULT 0,
             created_at REAL NOT NULL
-        )
-    """)
-
-    # AI Chat conversation history
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS chat_history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            role TEXT NOT NULL,
-            content TEXT NOT NULL,
-            timestamp REAL NOT NULL
         )
     """)
 
@@ -206,29 +193,6 @@ def purge_clipboard():
     conn.commit()
     conn.close()
 
-# --- AI Chat History ---
-def add_chat_message(role, content):
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute("INSERT INTO chat_history (role, content, timestamp) VALUES (?, ?, ?)", (role, content, time.time()))
-    conn.commit()
-    conn.close()
-
-def get_chat_history(limit=50):
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute("SELECT role, content, timestamp FROM chat_history ORDER BY id ASC LIMIT ?", (limit,))
-    rows = c.fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-def clear_chat_history():
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute("DELETE FROM chat_history")
-    conn.commit()
-    conn.close()
-
 # --- Data Export / Import ---
 def export_all_data():
     conn = get_connection()
@@ -237,13 +201,10 @@ def export_all_data():
     settings = {r["key"]: r["value"] for r in c.fetchall()}
     c.execute("SELECT content, content_type, is_pinned, created_at FROM clipboard_history")
     clipboard = [dict(r) for r in c.fetchall()]
-    c.execute("SELECT role, content, timestamp FROM chat_history")
-    chat = [dict(r) for r in c.fetchall()]
     conn.close()
     return json.dumps({
         "settings": settings,
         "clipboard": clipboard,
-        "chat": chat,
         "exported_at": time.time()
     }, indent=2)
 
