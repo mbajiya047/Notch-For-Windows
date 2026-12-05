@@ -25,34 +25,37 @@ class LocalAIService(QObject):
 
     def check_connection(self):
         """Checks if Ollama / local AI is reachable and retrieves models."""
-        url = f"{self.endpoint}/api/tags"
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "WindowsNotchAI/1.0"})
-            with urllib.request.urlopen(req, timeout=1.8) as response:
-                if response.status == 200:
-                    data = json.loads(response.read().decode("utf-8"))
-                    models = [m.get("name", "").split(":")[0] for m in data.get("models", [])]
-                    # Also keep full tags
-                    full_models = [m.get("name", "") for m in data.get("models", [])]
-                    self.available_models = full_models if full_models else models
-                    if not self.available_models:
-                        self.is_connected = False
-                        self._safe_emit_status("no_models", "No local AI model found.\nRun 'ollama run llama3' in terminal.", [])
-                        return False, "no_models", []
-                    else:
-                        self.is_connected = True
-                        if self.current_model not in self.available_models:
-                            self.current_model = self.available_models[0]
-                        self._safe_emit_status("ready", f"Connected ({len(self.available_models)} models)", self.available_models)
-                        return True, "ready", self.available_models
-        except Exception:
-            self.is_connected = False
-            self.available_models = []
-            self._safe_emit_status("offline", "Local AI Offline\nStart Ollama to use AI.", [])
-            return False, "offline", []
+        candidates = [self.endpoint]
+        if "localhost" in self.endpoint:
+            candidates.append(self.endpoint.replace("localhost", "127.0.0.1"))
+
+        for base_url in candidates:
+            url = f"{base_url}/api/tags"
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "WindowsNotchAI/1.0"})
+                with urllib.request.urlopen(req, timeout=2.5) as response:
+                    if response.status == 200:
+                        self.endpoint = base_url
+                        data = json.loads(response.read().decode("utf-8"))
+                        models = [m.get("name", "").split(":")[0] for m in data.get("models", [])]
+                        full_models = [m.get("name", "") for m in data.get("models", [])]
+                        self.available_models = full_models if full_models else models
+                        if not self.available_models:
+                            self.is_connected = False
+                            self._safe_emit_status("no_models", "No local AI model found.\nRun 'ollama run llama3' in terminal.", [])
+                            return False, "no_models", []
+                        else:
+                            self.is_connected = True
+                            if self.current_model not in self.available_models:
+                                self.current_model = self.available_models[0]
+                            self._safe_emit_status("ready", f"Connected ({len(self.available_models)} models)", self.available_models)
+                            return True, "ready", self.available_models
+            except Exception:
+                continue
 
         self.is_connected = False
-        self._safe_emit_status("offline", "Local AI Offline", [])
+        self.available_models = []
+        self._safe_emit_status("offline", "Local AI Offline\nStart Ollama to use AI.", [])
         return False, "offline", []
 
 

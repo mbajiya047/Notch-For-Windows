@@ -1,6 +1,7 @@
 import sys
 import ctypes
 import os
+import threading
 import subprocess
 import tempfile
 import hashlib
@@ -154,11 +155,13 @@ class AudioController(QObject):
 
 
 class MediaInfoWorker(QThread):
-    media_updated = pyqtSignal(str, str, bool, str, str)  # title, artist, has_active_session, status, art_path
+    media_updated = pyqtSignal(str, str, bool, str, str, int, int)  # title, artist, active, status, art_path, pos_sec, dur_sec
 
     def __init__(self):
         super().__init__()
         self._running = True
+        self._wake = threading.Event()
+        self._proc = None
         script_dir = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
         self.helper_script = os.path.join(script_dir, "media_helper.ps1")
         if not os.path.exists(self.helper_script):
@@ -167,9 +170,17 @@ class MediaInfoWorker(QThread):
         self.last_artist = ""
         self.last_art_path = ""
 
-    def _safe_emit(self, title, artist, active, status="None", art_path=""):
+    def request_poll(self):
+        self._wake.set()
+
+    def stop(self):
+        self._running = False
+        self._wake.set()
+        self.wait(1500)
+
+    def _safe_emit(self, title, artist, active, status="None", art_path="", pos_sec=0, dur_sec=0):
         try:
-            self.media_updated.emit(title, artist, active, status, art_path)
+            self.media_updated.emit(title, artist, active, status, art_path, pos_sec, dur_sec)
         except Exception:
             pass
 
@@ -185,12 +196,12 @@ class MediaInfoWorker(QThread):
             query = f"{title} {artist}".strip()
             url = f"https://itunes.apple.com/search?term={urllib.parse.quote(query)}&entity=song&limit=1"
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=3) as resp:
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
                 data = json.loads(resp.read().decode())
                 if data.get("resultCount", 0) > 0:
                     art_url = data["results"][0].get("artworkUrl100", "").replace("100x100bb", "600x600bb")
                     if art_url:
-                        with urllib.request.urlopen(art_url, timeout=4) as img_resp:
+                        with urllib.request.urlopen(art_url, timeout=3) as img_resp:
                             with open(cached_file, "wb") as f:
                                 f.write(img_resp.read())
                         return cached_file
@@ -198,43 +209,93 @@ class MediaInfoWorker(QThread):
             pass
         return ""
 
-    def run(self):
+    def _start_proc(self):
         if not os.path.exists(self.helper_script):
-            self._safe_emit("No active media session", "", False, "None", "")
-            return
-
+            return None
         try:
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             startupinfo.wShowWindow = subprocess.SW_HIDE
-
-            res = subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", self.helper_script],
-                capture_output=True,
-                text=True,
-                startupinfo=startupinfo,
-                timeout=4
+            proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", self.helper_script, "-Action", "daemon"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, bufsize=1, startupinfo=startupinfo
             )
-            out = res.stdout.strip()
+            ready = proc.stdout.readline().strip()
+            if ready == "READY":
+                return proc
+            proc.kill()
+        except Exception:
+            pass
+        return None
+
+    def _poll_once(self):
+        if self._proc is None or self._proc.poll() is not None:
+            self._proc = self._start_proc()
+        if self._proc is None:
+            return
+        try:
+            self._proc.stdin.write("poll\n")
+            self._proc.stdin.flush()
+            out = self._proc.stdout.readline().strip()
             if out and out != "NO_SESSION" and "|||" in out:
                 parts = out.split("|||")
                 title = parts[0].strip() or "Unknown Title"
                 artist = parts[1].strip() or "Unknown Artist"
                 status = parts[2].strip() if len(parts) > 2 else "Playing"
                 art_path = parts[3].strip() if len(parts) > 3 else ""
+                try:
+                    pos_sec = int(parts[4].strip()) if len(parts) > 4 else 0
+                    dur_sec = int(parts[5].strip()) if len(parts) > 5 else 0
+                except Exception:
+                    pos_sec, dur_sec = 0, 0
 
                 if art_path and os.path.exists(art_path) and os.path.getsize(art_path) > 100:
                     self.last_art_path = art_path
-                elif not self.last_art_path or (title != self.last_title or artist != self.last_artist):
+                elif title != self.last_title or artist != self.last_artist:
+                    # Emit metadata right away, then fetch online fallback art asynchronously if no local art
+                    self.last_art_path = ""
+                    self._safe_emit(title, artist, True, status, "", pos_sec, dur_sec)
                     online_art = self._fetch_online_art(title, artist)
                     if online_art:
                         self.last_art_path = online_art
+                        self._safe_emit(title, artist, True, status, online_art, pos_sec, dur_sec)
+                    self.last_title = title
+                    self.last_artist = artist
+                    return
 
-                self._safe_emit(title, artist, True, status, self.last_art_path)
+                self._safe_emit(title, artist, True, status, self.last_art_path, pos_sec, dur_sec)
                 self.last_title = title
                 self.last_artist = artist
             else:
+                self.last_title = ""
+                self.last_artist = ""
                 self.last_art_path = ""
                 self._safe_emit("No active media session", "", False, "None", "")
         except Exception:
+            try:
+                self._proc.kill()
+            except Exception:
+                pass
+            self._proc = None
+
+    def run(self):
+        if not os.path.exists(self.helper_script):
             self._safe_emit("No active media session", "", False, "None", "")
+            return
+        self._proc = self._start_proc()
+        while self._running:
+            self._poll_once()
+            self._wake.wait(timeout=0.8)
+            self._wake.clear()
+        if self._proc is not None:
+            try:
+                self._proc.stdin.write("quit\n")
+                self._proc.stdin.flush()
+                self._proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+            self._proc = None

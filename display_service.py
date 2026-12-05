@@ -4,6 +4,7 @@ import pythoncom
 from PyQt6.QtCore import QObject, pyqtSignal, QThread
 from PyQt6.QtGui import QGuiApplication
 
+
 class BrightnessSetWorker(QThread):
     def __init__(self):
         super().__init__()
@@ -18,8 +19,15 @@ class BrightnessSetWorker(QThread):
 
     def run(self):
         pythoncom.CoInitialize()
+        wmi_conn = None
         try:
-            import screen_brightness_control as sbc
+            import wmi
+            wmi_conn = wmi.WMI(namespace="wmi")
+        except Exception:
+            wmi_conn = None
+
+        import screen_brightness_control as sbc
+        try:
             while self._running:
                 target = None
                 with self._cond:
@@ -31,10 +39,20 @@ class BrightnessSetWorker(QThread):
                     self._target = None
 
                 if target is not None:
-                    try:
-                        sbc.set_brightness(target, display=0)
-                    except Exception:
-                        pass
+                    done = False
+                    if wmi_conn is not None:
+                        try:
+                            methods = wmi_conn.WmiMonitorBrightnessMethods()
+                            if methods:
+                                methods[0].WmiSetBrightness(int(target), 0)
+                                done = True
+                        except Exception:
+                            pass
+                    if not done:
+                        try:
+                            sbc.set_brightness(target, display=0)
+                        except Exception:
+                            pass
         finally:
             pythoncom.CoUninitialize()
 
@@ -52,36 +70,51 @@ class BrightnessMonitorThread(QThread):
         super().__init__()
         self._running = True
         self.last_brightness = None
-        self.suppress_until = 0
-
-    def suppress(self, duration=2.0):
-        self.suppress_until = time.time() + duration
 
     def run(self):
         pythoncom.CoInitialize()
+        watcher = None
+        wmi_err_type = None
         try:
-            import screen_brightness_control as sbc
-            while self._running:
-                for _ in range(15):
-                    if not self._running:
-                        return
-                    time.sleep(0.1)
+            import wmi
+            c = wmi.WMI(namespace="wmi")
+            watcher = c.WmiMonitorBrightnessEvent.watch_for(notification_type="Creation")
+            wmi_err_type = wmi.x_wmi_timed_out
+        except Exception:
+            watcher = None
 
-                if time.time() < self.suppress_until:
-                    continue
-
-                try:
-                    b = sbc.get_brightness(display=0)
-                    val = b[0] if isinstance(b, list) else b
-                    if val is not None:
-                        val = int(val)
-                        if self.last_brightness is None:
-                            self.last_brightness = val
-                        elif val != self.last_brightness:
+        try:
+            if watcher is not None:
+                # Event-driven instant WMI brightness listener (~0ms latency)
+                while self._running:
+                    try:
+                        ev = watcher(timeout_ms=500)
+                        val = int(ev.Brightness)
+                        if val != self.last_brightness:
                             self.last_brightness = val
                             self.brightness_polled.emit(val)
-                except Exception:
-                    pass
+                    except wmi_err_type:
+                        continue
+                    except Exception:
+                        time.sleep(0.5)
+            else:
+                # Fallback fast polling
+                import screen_brightness_control as sbc
+                while self._running:
+                    for _ in range(5):
+                        if not self._running:
+                            return
+                        time.sleep(0.1)
+                    try:
+                        b = sbc.get_brightness(display=0)
+                        val = b[0] if isinstance(b, list) else b
+                        if val is not None:
+                            val = int(val)
+                            if val != self.last_brightness:
+                                self.last_brightness = val
+                                self.brightness_polled.emit(val)
+                    except Exception:
+                        pass
         finally:
             pythoncom.CoUninitialize()
 
@@ -120,8 +153,9 @@ class DisplayController(QObject):
             self.brightness_available = False
 
     def _on_polled_brightness(self, val):
-        self._cached_brightness = val
-        self.brightness_changed.emit(val)
+        if val != self._cached_brightness:
+            self._cached_brightness = val
+            self.brightness_changed.emit(val)
 
     def get_cached_brightness(self):
         return self._cached_brightness
@@ -134,7 +168,6 @@ class DisplayController(QObject):
             return False, "Brightness control is not available on this display."
         val = max(0, min(100, int(value)))
         self._cached_brightness = val
-        self._monitor.suppress(2.0)
         self._monitor.last_brightness = val
         self._set_worker.set_target(val)
         return True, f"{val}%"

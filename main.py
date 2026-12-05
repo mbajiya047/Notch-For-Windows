@@ -20,7 +20,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QPainter, QColor, QBrush, QPen, QPainterPath, QFont, QFontMetricsF, QIcon,
-    QLinearGradient, QAction, QCursor, QPixmap
+    QLinearGradient, QRadialGradient, QTransform, QAction, QCursor, QPixmap, QRegion
 )
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton, QSlider, QLineEdit,
@@ -39,6 +39,7 @@ import database as db
 from ai_service import LocalAIService, AIStreamWorker
 from audio_service import AudioController, MediaInfoWorker
 from display_service import DisplayController
+from network_service import NetworkController
 from clipboard_service import ClipboardService
 from hotkey_service import HotkeyService
 import startup_service as startup_service
@@ -72,9 +73,10 @@ class SystemPower:
 # VECTOR CUSTOM WIDGETS (Apple-Style Clean Drawing)
 # ==========================================
 class AppleBatteryWidget(QWidget):
-    def __init__(self, parent=None):
+    def __init__(self, show_bolt=True, parent=None):
         super().__init__(parent)
-        self.setFixedSize(62, 16)
+        self.show_bolt = show_bolt
+        self.setFixedSize(68 if show_bolt else 60, 16)
         self.percent = 80
         self.is_plugged = True
 
@@ -88,15 +90,13 @@ class AppleBatteryWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
 
-        # 1. High-DPI Tabular Percentage Number
-        if self.is_plugged:
-            num_col = QColor(52, 211, 153)  # Emerald green
-        elif self.percent <= 15:
+        # 1. High-DPI Tabular Percentage Number (Crisp white when charging/normal, red/amber when low)
+        if self.percent <= 15 and not self.is_plugged:
             num_col = QColor(248, 113, 113)  # Red
-        elif self.percent <= 25:
+        elif self.percent <= 25 and not self.is_plugged:
             num_col = QColor(251, 191, 36)   # Amber
         else:
-            num_col = QColor(243, 244, 246)  # Crisp white
+            num_col = QColor(255, 255, 255)  # Pure Crisp White
 
         font = QFont("Segoe UI Variable Display", 10, QFont.Weight.DemiBold)
         fm = QFontMetricsF(font)
@@ -109,27 +109,42 @@ class AppleBatteryWidget(QWidget):
         painter.drawPath(path)
 
         # 2. Vector Battery Capsule
-        bx = 38.0
+        bx = 34.0
         by = 3.0
-        bw = 20.0
+        bw = 19.0
         bh = 10.0
 
         # Capsule border
-        painter.setPen(QPen(QColor(255, 255, 255, 120), 1.0))
+        painter.setPen(QPen(QColor(255, 255, 255, 165), 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(QRectF(bx, by, bw, bh), 2.5, 2.5)
 
         # Terminal cap
-        painter.fillRect(QRectF(bx + bw + 1.0, by + 3.0, 1.5, 4.0), QColor(255, 255, 255, 120))
+        painter.fillRect(QRectF(bx + bw + 1.0, by + 3.0, 1.5, 4.0), QColor(255, 255, 255, 165))
 
-        # Fill level
+        # Fill level (vivid bright neon emerald green)
         fill_w = max(0.0, (bw - 3.0) * (self.percent / 100.0))
-        fill_color = QColor(52, 211, 153) if (self.is_plugged or self.percent > 20) else (
-            QColor(248, 113, 113) if self.percent <= 15 else QColor(251, 191, 36)
+        fill_color = QColor(74, 222, 128) if (self.is_plugged or self.percent > 20) else (
+            QColor(248, 113, 113) if self.percent <= 15 else QColor(250, 204, 21)
         )
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(fill_color))
         painter.drawRoundedRect(QRectF(bx + 1.5, by + 1.5, fill_w, bh - 3.0), 1.5, 1.5)
+
+        # 3. Vibrant Emerald Lightning Bolt icon when plugged in
+        if self.show_bolt and self.is_plugged:
+            lx = bx + bw + 5.5
+            ly = 8.0
+            bolt = QPainterPath()
+            bolt.moveTo(lx + 1.8, ly - 4.5)
+            bolt.lineTo(lx - 1.5, ly + 0.4)
+            bolt.lineTo(lx + 0.4, ly + 0.4)
+            bolt.lineTo(lx - 1.2, ly + 4.5)
+            bolt.lineTo(lx + 2.2, ly - 0.5)
+            bolt.lineTo(lx + 0.3, ly - 0.5)
+            bolt.closeSubpath()
+            painter.setBrush(QBrush(QColor(74, 222, 128)))
+            painter.drawPath(bolt)
 
 
 class AppleCameraDotWidget(QWidget):
@@ -158,23 +173,20 @@ class AppleCameraDotWidget(QWidget):
 
 class AppleFaceCompanionWidget(QWidget):
     """
-    Apple Dynamic Island Living Face Companion.
-    An animated, expressive digital companion that lives inside the Dynamic Island.
+    Apple Dynamic Island Living Face Companion (Advanced Expressive Vector Engine).
     Features:
-    - Natural blinks and double-blinks
-    - Glancing / looking around (saccadic eye movement)
-    - Mouse cursor gaze tracking
-    - Real-time music/beat grooving (bobs to audio peaks)
-    - Playful winks and happy crescent smiles (^ ^)
-    - Interactive touch/poke reaction with soft rosy blush on click
-    - Hover excitement when cursor enters the notch
-    - Sleepy breathing cycle after periods of inactivity
-    - Pure white vector bezier rendering with subtle dashed eyebrows and expression guides
+    - Dynamic multi-shape mouths: warm smile, open :D laugh with tongue tint, curious 'o',
+      playful smirk, and audio-synced singing/vibing grin
+    - Expressive eyes with subtle live gaze catchlights, ^ ^ happy arcs, > < giggle eyes,
+      natural blinks/double-blinks, and playful winks
+    - Smooth head tilt physics & vertical breathing/bounce
+    - Floating sparkle / music-note micro-accents and rosy cheek blush on poke
     """
-    def __init__(self, size=26, parent=None):
+    def __init__(self, size=28, show_ring=False, parent=None):
         super().__init__(parent)
         self.setFixedSize(size, size)
         self._size = size
+        self.show_ring = show_ring
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         # Vector face state variables
@@ -186,16 +198,23 @@ class AppleFaceCompanionWidget(QWidget):
         self.target_offset_y = 0.0
         self.mouth_smile = 1.0
         self.target_mouth_smile = 1.0
+        self.mouth_open = 0.0        # 0.0 closed smile -> 1.0 open :D laugh / sing
+        self.target_mouth_open = 0.0
+        self.mouth_mode = 'smile'    # 'smile', 'laugh', 'curious', 'smirk', 'sing', 'sleepy'
+        self.tilt_deg = 0.0
+        self.target_tilt_deg = 0.0
         self.bounce_y = 0.0
         self.target_bounce_y = 0.0
         self.blush_opacity = 0.0
+        self.sparkle_opacity = 0.0
         self.is_happy = False
+        self.is_giggle = False
 
         # Activity State Machine
-        self.current_activity = 'idle'  # 'idle', 'blink', 'double_blink', 'wink_l', 'wink_r', 'look', 'happy', 'sleepy', 'groove'
+        self.current_activity = 'idle'
         self.activity_start_time = time.time()
         self.activity_duration = 0.0
-        self.next_action_time = time.time() + 1.5
+        self.next_action_time = time.time() + 1.4
         self.last_user_activity = time.time()
 
         # Audio groove state
@@ -212,13 +231,15 @@ class AppleFaceCompanionWidget(QWidget):
         now = time.time()
         dt = 0.033
 
-        # 1. Inactivity check for sleepy mode (>180s idle)
+        # 1. Idle gentle breathing & sleepy transition after 180s
         idle_time = now - self.last_user_activity
         if idle_time > 180.0 and self.current_activity not in ('sleepy', 'groove'):
             self._start_activity('sleepy', 60.0)
 
         # 2. Activity state machine
         if self.current_activity == 'idle':
+            self.target_bounce_y = math.sin(now * 2.2) * 0.45
+            self.target_mouth_smile = 1.0 + math.sin(now * 1.4) * 0.12
             if now >= self.next_action_time:
                 self._pick_next_activity()
         else:
@@ -231,12 +252,16 @@ class AppleFaceCompanionWidget(QWidget):
         # 3. Smooth spring interpolation towards targets
         self.eye_offset_x += (self.target_offset_x - self.eye_offset_x) * 0.25
         self.eye_offset_y += (self.target_offset_y - self.eye_offset_y) * 0.25
-        self.mouth_smile += (self.target_mouth_smile - self.mouth_smile) * 0.2
+        self.mouth_smile += (self.target_mouth_smile - self.mouth_smile) * 0.22
+        self.mouth_open += (self.target_mouth_open - self.mouth_open) * 0.28
+        self.tilt_deg += (self.target_tilt_deg - self.tilt_deg) * 0.2
         self.bounce_y += (self.target_bounce_y - self.bounce_y) * 0.3
 
-        # 4. Fade rosy cheek blush
+        # 4. Fade micro-accents
         if self.blush_opacity > 0.0:
-            self.blush_opacity = max(0.0, self.blush_opacity - dt * 0.8)
+            self.blush_opacity = max(0.0, self.blush_opacity - dt * 0.7)
+        if self.sparkle_opacity > 0.0 and self.current_activity not in ('happy', 'groove'):
+            self.sparkle_opacity = max(0.0, self.sparkle_opacity - dt * 1.1)
 
         self.update()
 
@@ -246,8 +271,8 @@ class AppleFaceCompanionWidget(QWidget):
             return
 
         choice = random.choices(
-            ['blink', 'look_left', 'look_right', 'look_up', 'happy', 'wink', 'double_blink'],
-            weights=[35, 15, 15, 8, 14, 9, 4]
+            ['blink', 'look_left', 'look_right', 'curious', 'happy', 'laugh', 'wink', 'double_blink'],
+            weights=[30, 14, 14, 10, 12, 9, 7, 4]
         )[0]
 
         if choice == 'blink':
@@ -255,24 +280,42 @@ class AppleFaceCompanionWidget(QWidget):
         elif choice == 'double_blink':
             self._start_activity('double_blink', 0.32)
         elif choice == 'look_left':
-            self.target_offset_x = -1.8
-            self.target_offset_y = 0.0
+            self.target_offset_x = -1.7
+            self.target_offset_y = -0.2
+            self.target_tilt_deg = -6.0
+            self.mouth_mode = 'smile'
             self._start_activity('look', 1.2)
         elif choice == 'look_right':
-            self.target_offset_x = 1.8
-            self.target_offset_y = 0.0
+            self.target_offset_x = 1.7
+            self.target_offset_y = -0.2
+            self.target_tilt_deg = 6.0
+            self.mouth_mode = 'smile'
             self._start_activity('look', 1.2)
-        elif choice == 'look_up':
-            self.target_offset_x = 0.0
-            self.target_offset_y = -1.2
-            self._start_activity('look', 1.0)
+        elif choice == 'curious':
+            self.target_offset_x = random.choice([-1.0, 1.0])
+            self.target_offset_y = -1.0
+            self.target_tilt_deg = random.choice([-8.0, 8.0])
+            self.mouth_mode = 'curious'
+            self._start_activity('curious', 1.1)
         elif choice == 'happy':
-            self.target_bounce_y = -2.0
+            self.target_bounce_y = -1.6
             self.target_mouth_smile = 1.45
+            self.mouth_mode = 'smile'
             self.is_happy = True
-            self._start_activity('happy', 0.9)
+            self.sparkle_opacity = 1.0
+            self._start_activity('happy', 1.0)
+        elif choice == 'laugh':
+            self.target_bounce_y = -1.8
+            self.target_mouth_open = 1.0
+            self.mouth_mode = 'laugh'
+            self.is_happy = True
+            self.blush_opacity = 0.85
+            self.sparkle_opacity = 1.0
+            self._start_activity('happy', 1.1)
         elif choice == 'wink':
-            self._start_activity('wink_l' if random.random() > 0.5 else 'wink_r', 0.38)
+            self.mouth_mode = 'smirk'
+            self.target_tilt_deg = 7.0 if random.random() > 0.5 else -7.0
+            self._start_activity('wink_l' if self.target_tilt_deg < 0 else 'wink_r', 0.5)
 
     def _start_activity(self, name, duration):
         self.current_activity = name
@@ -292,33 +335,44 @@ class AppleFaceCompanionWidget(QWidget):
             self.eye_scale_y_r = self.eye_scale_y_l
         elif self.current_activity == 'wink_l':
             self.eye_scale_y_l = 0.08
-            self.eye_scale_y_r = 1.0
-            self.target_mouth_smile = 1.3
+            self.eye_scale_y_r = 1.08
+            self.target_mouth_smile = 1.35
         elif self.current_activity == 'wink_r':
             self.eye_scale_y_r = 0.08
-            self.eye_scale_y_l = 1.0
-            self.target_mouth_smile = 1.3
+            self.eye_scale_y_l = 1.08
+            self.target_mouth_smile = 1.35
+        elif self.current_activity == 'curious':
+            self.eye_scale_y_l = 1.16
+            self.eye_scale_y_r = 1.16
         elif self.current_activity == 'happy':
-            bounce = math.sin(p * math.pi * 3.0) * math.exp(-p * 3.0)
-            self.target_bounce_y = -2.2 * bounce
-            self.eye_scale_y_l = 0.6 + 0.4 * (1.0 - math.sin(p * math.pi))
-            self.eye_scale_y_r = self.eye_scale_y_l
+            bounce = math.sin(p * math.pi * 3.0) * math.exp(-p * 2.5)
+            self.target_bounce_y = -1.8 * bounce
+            if self.mouth_mode == 'laugh':
+                self.target_mouth_open = 0.75 + 0.25 * math.sin(p * math.pi * 6.0)
         elif self.current_activity == 'sleepy':
             t = time.time()
             self.eye_scale_y_l = 0.12
             self.eye_scale_y_r = 0.12
+            self.mouth_mode = 'sleepy'
             self.target_offset_x = 0.0
-            self.target_offset_y = 0.5
-            self.target_bounce_y = math.sin(t * 1.5) * 0.8
-            self.target_mouth_smile = 0.85
+            self.target_offset_y = 0.4
+            self.target_tilt_deg = math.sin(t * 0.9) * 3.0
+            self.target_bounce_y = math.sin(t * 1.5) * 0.6
         elif self.current_activity == 'groove':
             self.groove_phase += 0.35
-            self.target_bounce_y = -math.fabs(math.sin(self.groove_phase)) * (1.8 + self.groove_intensity * 2.8)
-            self.target_mouth_smile = 1.1 + self.groove_intensity * 0.45
+            self.mouth_mode = 'sing'
+            self.target_bounce_y = -math.fabs(math.sin(self.groove_phase)) * (1.2 + self.groove_intensity * 2.0)
+            self.target_mouth_open = min(1.0, 0.25 + self.groove_intensity * 0.85 * math.fabs(math.sin(self.groove_phase * 1.2)))
+            self.target_mouth_smile = 1.2 + self.groove_intensity * 0.35
+            self.target_tilt_deg = math.sin(self.groove_phase * 0.5) * 8.0
             self.target_offset_x = math.sin(self.groove_phase * 0.5) * 1.2
+            self.sparkle_opacity = min(1.0, self.groove_intensity * 1.2)
             if random.random() < 0.04:
                 self.eye_scale_y_l = 0.12
                 self.eye_scale_y_r = 0.12
+            else:
+                self.eye_scale_y_l = 1.05
+                self.eye_scale_y_r = 1.05
 
     def _finish_activity(self):
         self.current_activity = 'idle'
@@ -327,9 +381,13 @@ class AppleFaceCompanionWidget(QWidget):
         self.target_offset_x = 0.0
         self.target_offset_y = 0.0
         self.target_mouth_smile = 1.0
+        self.target_mouth_open = 0.0
+        self.mouth_mode = 'smile'
+        self.target_tilt_deg = 0.0
         self.target_bounce_y = 0.0
         self.is_happy = False
-        self.next_action_time = time.time() + random.uniform(1.8, 4.2)
+        self.is_giggle = False
+        self.next_action_time = time.time() + random.uniform(1.5, 3.6)
 
     def trigger_groove(self, peak_value):
         self.last_user_activity = time.time()
@@ -346,24 +404,29 @@ class AppleFaceCompanionWidget(QWidget):
         if dist < 650:
             self.last_user_activity = time.time()
             if self.current_activity in ('idle', 'look'):
-                self.target_offset_x = max(-2.0, min(2.0, dx / 160.0))
-                self.target_offset_y = max(-1.4, min(1.4, dy / 130.0))
+                self.target_offset_x = max(-1.9, min(1.9, dx / 160.0))
+                self.target_offset_y = max(-1.2, min(1.2, dy / 130.0))
+                self.target_tilt_deg = max(-6.0, min(6.0, dx / 70.0))
 
     def trigger_hover(self):
         self.last_user_activity = time.time()
-        self.target_mouth_smile = 1.45
-        self.target_bounce_y = -1.6
+        self.target_bounce_y = -1.2
         self.eye_scale_y_l = 1.15
         self.eye_scale_y_r = 1.15
-        self.target_offset_y = -0.8
-        self._start_activity('look', 0.9)
+        self.target_offset_y = -0.6
+        self.mouth_mode = 'curious'
+        self.sparkle_opacity = 0.85
+        self._start_activity('curious', 0.85)
 
     def trigger_poke(self):
         self.last_user_activity = time.time()
         self.blush_opacity = 1.0
-        self.target_bounce_y = -3.5
-        self.target_mouth_smile = 1.6
+        self.sparkle_opacity = 1.0
+        self.target_bounce_y = -2.2
+        self.target_mouth_open = 1.0
+        self.mouth_mode = 'laugh'
         self.is_happy = True
+        self.is_giggle = True
         self._start_activity('happy', 1.2)
 
     def mousePressEvent(self, e):
@@ -375,103 +438,165 @@ class AppleFaceCompanionWidget(QWidget):
 
         w = float(self.width())
         h = float(self.height())
-        scale = w / 32.0
+        scale = w / (36.0 if self.show_ring else 34.0)
 
         cx = w / 2.0
-        cy = (h / 2.0) + self.bounce_y
+        cy = (h / 2.0) + ((0.5 * scale) if self.show_ring else (1.2 * scale)) + self.bounce_y
+
+        if self.show_ring:
+            p.setPen(QPen(QColor(255, 255, 255, 235), 1.35))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            ring_r = min(w, h) / 2.0 - 2.2
+            p.drawEllipse(QPointF(cx, h / 2.0), ring_r, ring_r)
+
+        p.save()
+        p.translate(cx, cy)
+        if abs(self.tilt_deg) > 0.1:
+            p.rotate(self.tilt_deg)
 
         eye_r = 2.4 * scale
-        eye_spacing = 6.2 * scale
-        eye_y = cy - 2.2 * scale + self.eye_offset_y
-        mouth_y = cy + 4.2 * scale
+        eye_spacing = 6.1 * scale
+        eye_y = -2.4 * scale + self.eye_offset_y
+        mouth_y = 3.6 * scale
 
-        # Faint dashed eyebrows (translucent pure white, matching screenshot)
-        eb_pen = QPen(QColor(255, 255, 255, 75), 0.9 * scale, Qt.PenStyle.DotLine)
-        p.setPen(eb_pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-
-        eb_l = QPainterPath()
-        eb_l.moveTo(cx - eye_spacing - 3.5*scale + self.eye_offset_x*0.5, eye_y - 3.2*scale)
-        eb_l.quadTo(cx - eye_spacing + self.eye_offset_x*0.5, eye_y - 4.8*scale, cx - eye_spacing + 3.5*scale + self.eye_offset_x*0.5, eye_y - 3.2*scale)
-        p.drawPath(eb_l)
-
-        eb_r = QPainterPath()
-        eb_r.moveTo(cx + eye_spacing - 3.5*scale + self.eye_offset_x*0.5, eye_y - 3.2*scale)
-        eb_r.quadTo(cx + eye_spacing + self.eye_offset_x*0.5, eye_y - 4.8*scale, cx + eye_spacing + 3.5*scale + self.eye_offset_x*0.5, eye_y - 3.2*scale)
-        p.drawPath(eb_r)
-
-        # Faint dashed guide trace for smile (matching screenshot)
-        faint_m = QPen(QColor(255, 255, 255, 40), 0.7 * scale, Qt.PenStyle.DotLine)
-        p.setPen(faint_m)
-        faint_path = QPainterPath()
-        faint_path.moveTo(cx - 6.2*scale, mouth_y - 2.0*scale)
-        faint_path.quadTo(cx, mouth_y + 1.2*scale, cx + 6.2*scale, mouth_y - 2.0*scale)
-        p.drawPath(faint_path)
-
-        # Soft Rosy Cheek Blush on poke/happy
+        # Soft Rosy Cheek Blush on poke/laugh
         if self.blush_opacity > 0.05:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(251, 113, 133, int(155 * self.blush_opacity)))
-            p.drawEllipse(QPointF(cx - eye_spacing - 1.5*scale, eye_y + 3.5*scale), 2.2*scale, 1.3*scale)
-            p.drawEllipse(QPointF(cx + eye_spacing + 1.5*scale, eye_y + 3.5*scale), 2.2*scale, 1.3*scale)
+            p.setBrush(QColor(251, 113, 133, int(165 * self.blush_opacity)))
+            p.drawEllipse(QPointF(-eye_spacing - 1.4*scale, eye_y + 3.4*scale), 2.3*scale, 1.3*scale)
+            p.drawEllipse(QPointF(eye_spacing + 1.4*scale, eye_y + 3.4*scale), 2.3*scale, 1.3*scale)
 
-        # Eyes: Pure White filled ellipses (or crescent arcs if happy)
-        lx = cx - eye_spacing + self.eye_offset_x
-        rx = cx + eye_spacing + self.eye_offset_x
+        # Tiny sparkle accent during delight / groove
+        if self.sparkle_opacity > 0.1:
+            scol = QColor(253, 224, 71, int(210 * self.sparkle_opacity))
+            p.setPen(QPen(scol, 1.1 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            sx, sy = eye_spacing + 4.2*scale, eye_y - 4.2*scale
+            p.drawLine(QPointF(sx - 1.6*scale, sy), QPointF(sx + 1.6*scale, sy))
+            p.drawLine(QPointF(sx, sy - 1.6*scale), QPointF(sx, sy + 1.6*scale))
 
-        if self.is_happy and self.eye_scale_y_l > 0.4:
-            p.setPen(QPen(QColor(255, 255, 255), 1.5 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        # Eyes
+        lx = -eye_spacing + self.eye_offset_x
+        rx = eye_spacing + self.eye_offset_x
+
+        if self.is_giggle:
+            # Giggling > < eyes on click/poke
+            p.setPen(QPen(QColor(255, 255, 255), 1.6 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             p.setBrush(Qt.BrushStyle.NoBrush)
-            c_l = QPainterPath()
-            c_l.moveTo(lx - eye_r, eye_y + 0.8*scale)
-            c_l.quadTo(lx, eye_y - 2.0*scale, lx + eye_r, eye_y + 0.8*scale)
-            p.drawPath(c_l)
-            c_r = QPainterPath()
-            c_r.moveTo(rx - eye_r, eye_y + 0.8*scale)
-            c_r.quadTo(rx, eye_y - 2.0*scale, rx + eye_r, eye_y + 0.8*scale)
-            p.drawPath(c_r)
+            g_l = QPainterPath()
+            g_l.moveTo(lx - 1.8*scale, eye_y - 1.6*scale)
+            g_l.lineTo(lx + 1.2*scale, eye_y)
+            g_l.lineTo(lx - 1.8*scale, eye_y + 1.6*scale)
+            p.drawPath(g_l)
+            g_r = QPainterPath()
+            g_r.moveTo(rx + 1.8*scale, eye_y - 1.6*scale)
+            g_r.lineTo(rx - 1.2*scale, eye_y)
+            g_r.lineTo(rx + 1.8*scale, eye_y + 1.6*scale)
+            p.drawPath(g_r)
+        elif self.is_happy and self.eye_scale_y_l > 0.4:
+            # Happy crescent ^ ^ eyes
+            p.setPen(QPen(QColor(255, 255, 255), 1.6 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for ex in (lx, rx):
+                arc = QPainterPath()
+                arc.moveTo(ex - eye_r, eye_y + 0.9*scale)
+                arc.quadTo(ex, eye_y - 2.2*scale, ex + eye_r, eye_y + 0.9*scale)
+                p.drawPath(arc)
         else:
+            for ex, ey_scale in ((lx, self.eye_scale_y_l), (rx, self.eye_scale_y_r)):
+                if ey_scale > 0.25:
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QColor(255, 255, 255))
+                    p.drawEllipse(QPointF(ex, eye_y), eye_r, eye_r * ey_scale)
+                    # Subtle lively inner eye glint
+                    p.setBrush(QColor(0, 0, 0, 175))
+                    p.drawEllipse(
+                        QPointF(ex + self.eye_offset_x * 0.22 - 0.5*scale, eye_y - 0.5*scale * ey_scale),
+                        0.65 * scale, 0.65 * scale
+                    )
+                else:
+                    p.setPen(QPen(QColor(255, 255, 255), 1.4 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.drawLine(QPointF(ex - eye_r, eye_y), QPointF(ex + eye_r, eye_y))
+
+        # Advanced Dynamic Mouth Shapes
+        if self.mouth_mode in ('laugh', 'sing') and self.mouth_open > 0.15:
+            # Open happy :D grin / singing mouth with coral tongue accent
+            mw = (5.2 + 0.8 * self.mouth_open) * scale
+            mh = (4.8 * self.mouth_open) * scale
+            mouth_path = QPainterPath()
+            mouth_path.moveTo(-mw, mouth_y - 1.0*scale)
+            mouth_path.quadTo(0.0, mouth_y - 0.4*scale, mw, mouth_y - 1.0*scale)
+            mouth_path.quadTo(0.0, mouth_y + mh, -mw, mouth_y - 1.0*scale)
+            mouth_path.closeSubpath()
+
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(255, 255, 255))
-            if self.eye_scale_y_l > 0.2:
-                p.drawEllipse(QPointF(lx, eye_y), eye_r, eye_r * self.eye_scale_y_l)
-            else:
-                p.setPen(QPen(QColor(255, 255, 255), 1.3 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                p.drawLine(QPointF(lx - eye_r, eye_y), QPointF(lx + eye_r, eye_y))
-                p.setPen(Qt.PenStyle.NoPen)
+            p.drawPath(mouth_path)
 
-            if self.eye_scale_y_r > 0.2:
-                p.drawEllipse(QPointF(rx, eye_y), eye_r, eye_r * self.eye_scale_y_r)
-            else:
-                p.setPen(QPen(QColor(255, 255, 255), 1.3 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                p.drawLine(QPointF(rx - eye_r, eye_y), QPointF(rx + eye_r, eye_y))
-                p.setPen(Qt.PenStyle.NoPen)
+            # Inner tongue tint when wide open
+            if self.mouth_open > 0.45:
+                p.save()
+                p.setClipPath(mouth_path)
+                p.setBrush(QColor(251, 113, 133, 220))
+                p.drawEllipse(QPointF(0.0, mouth_y + mh * 0.62), mw * 0.52, mh * 0.42)
+                p.restore()
+        elif self.mouth_mode == 'curious':
+            # Cute curious 'o' mouth
+            p.setPen(QPen(QColor(255, 255, 255), 1.5 * scale))
+            p.setBrush(QColor(255, 255, 255, 35))
+            p.drawEllipse(QPointF(0.0, mouth_y + 0.4*scale), 2.1*scale, 2.5*scale)
+        elif self.mouth_mode == 'smirk':
+            # Playful 'ω' cat-smile
+            p.setPen(QPen(QColor(255, 255, 255), 1.6 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            w_path = QPainterPath()
+            w_path.moveTo(-4.8*scale, mouth_y - 0.5*scale)
+            w_path.quadTo(-2.4*scale, mouth_y + 2.2*scale, 0.0, mouth_y - 0.2*scale)
+            w_path.quadTo(2.4*scale, mouth_y + 2.2*scale, 4.8*scale, mouth_y - 0.5*scale)
+            p.drawPath(w_path)
+        elif self.mouth_mode == 'sleepy':
+            # Soft breathing 'o'
+            p.setPen(QPen(QColor(255, 255, 255, 200), 1.3 * scale))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            breath = 1.0 + 0.35 * math.sin(time.time() * 2.0)
+            p.drawEllipse(QPointF(0.0, mouth_y + 0.3*scale), 1.4*scale * breath, 1.7*scale * breath)
+        else:
+            # Smooth expressive smile with dimple lift
+            pen_mouth = QPen(QColor(255, 255, 255), 1.7 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            p.setPen(pen_mouth)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            mouth_w = 5.2 * scale
+            m_depth = 2.6 * scale * self.mouth_smile
+            m_path = QPainterPath()
+            m_path.moveTo(-mouth_w, mouth_y - 0.9*scale)
+            m_path.quadTo(0.0, mouth_y + m_depth, mouth_w, mouth_y - 0.9*scale)
+            p.drawPath(m_path)
 
-        # Mouth Smile: Pure White curve with round caps
-        pen_mouth = QPen(QColor(255, 255, 255), 1.7 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-        p.setPen(pen_mouth)
-        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.restore()
 
-        mouth_w = 5.2 * scale
-        m_path = QPainterPath()
-        m_depth = 2.4 * scale * self.mouth_smile
-        m_path.moveTo(cx - mouth_w, mouth_y - 0.8 * scale)
-        m_path.quadTo(cx, mouth_y + m_depth, cx + mouth_w, mouth_y - 0.8 * scale)
-        p.drawPath(m_path)
+
+class ApplePillDivider(QWidget):
+    def __init__(self, height=13, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(1, height)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.fillRect(0, 0, 1, self.height(), QColor(255, 255, 255, 65))
 
 
 class AppleWaveformWidget(QWidget):
     """
     Symmetrical 10-bar dual-burst sound wave matching Apple Dynamic Island music wave.
-    Expands symmetrically vertically from the center midline, with audio-reactive bouncing
-    and resting flat grey dots when paused or silent.
+    Supports vibrant Cyan-to-Violet gradient in the front pill.
     """
     PROFILE = [0.426, 0.705, 1.000, 0.705, 0.410, 0.557, 0.705, 1.000, 0.705, 0.426]
 
-    def __init__(self, parent=None):
+    def __init__(self, gradient_mode=False, parent=None):
         super().__init__(parent)
-        self.setFixedSize(44, 16)
-        self.bars = [2.4] * 10
+        self.gradient_mode = gradient_mode
+        self.setFixedSize(36 if gradient_mode else 44, 16)
+        self.bars = [3.5 if gradient_mode else 2.4] * 10
         self.is_playing = False
 
     def update_audio_sync(self, peak_val, is_media_playing=False):
@@ -480,24 +605,27 @@ class AppleWaveformWidget(QWidget):
         self.is_playing = is_audio_active
 
         if is_audio_active:
-            t = time.time() * 22.0
-            eff_peak = max(peak_val, 0.38 if is_media_playing else 0.0)
-            phases = [0.0, 0.7, 1.4, 2.1, 2.8, 3.5, 4.2, 4.9, 5.6, 6.3]
+            t = time.time() * 9.0
+            eff_peak = max(peak_val, 0.36 if is_media_playing else 0.0)
+            phases = [0.0, 0.6, 1.2, 1.8, 2.4, 3.0, 3.6, 4.2, 4.8, 5.4]
             targets = []
             for i, base_p in enumerate(self.PROFILE):
-                jitter = 0.78 + 0.30 * math.sin(t * 1.6 + phases[i])
-                h = 2.4 + (eff_peak * 11.6 * base_p * jitter)
+                jitter = 0.80 + 0.24 * math.sin(t + phases[i])
+                h = 2.4 + (eff_peak * 11.4 * base_p * jitter)
                 targets.append(max(2.4, min(14.0, h)))
         else:
-            # Paused or silent: resting 2.4px flat dots at midline
-            targets = [2.4] * 10
+            if self.gradient_mode:
+                # Subtle cyan-violet resting wave silhouette matching the front pill mockup
+                targets = [max(2.4, p * 5.2) for p in self.PROFILE]
+            else:
+                targets = [2.4] * 10
 
-        # Fast attack, smooth decay
+        # Smooth medium attack and graceful decay
         for i in range(10):
             if targets[i] >= self.bars[i]:
-                self.bars[i] = targets[i]
+                self.bars[i] = self.bars[i] * 0.55 + targets[i] * 0.45
             else:
-                self.bars[i] = self.bars[i] * 0.72 + targets[i] * 0.28
+                self.bars[i] = self.bars[i] * 0.82 + targets[i] * 0.18
 
         self.update()
 
@@ -506,17 +634,25 @@ class AppleWaveformWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
 
-        # Vibrant Coral-Rose ONLY when sound/music is actually playing
-        # When paused or silent, muted dark grey resting bars (never red when paused)
-        if self.is_playing:
-            color = QColor(255, 55, 95)  # Apple Dynamic Island active music wave
+        w = float(self.width())
+        if self.gradient_mode:
+            grad = QLinearGradient(0, 0, w, 0)
+            alpha = 255 if self.is_playing else 215
+            grad.setColorAt(0.0, QColor(34, 211, 238, alpha))   # Bright Neon Cyan
+            grad.setColorAt(0.5, QColor(96, 165, 250, alpha))   # Luminous Electric Blue
+            grad.setColorAt(1.0, QColor(217, 70, 239, alpha))   # Vivid Magenta-Violet
+            painter.setBrush(QBrush(grad))
+            bw = 2.0
+            gap = 1.5
         else:
-            color = QColor(82, 82, 91, 150)  # Muted grey idle resting state
+            if self.is_playing:
+                color = QColor(255, 55, 95)
+            else:
+                color = QColor(82, 82, 91, 150)
+            painter.setBrush(QBrush(color))
+            bw = 2.4
+            gap = 2.0
 
-        painter.setBrush(QBrush(color))
-
-        bw = 2.4
-        gap = 2.0
         cy = self.height() / 2.0
 
         for i, h in enumerate(self.bars):
@@ -557,13 +693,14 @@ class AppleClockWidget(QWidget):
 # APPLE SF-SYMBOLS STYLE VECTOR CONTROLS
 # ==========================================
 class AppleIconButton(QPushButton):
-    def __init__(self, icon_type, size=28, bg_color=None, fg_color=None, parent=None):
+    def __init__(self, icon_type, size=28, bg_color=None, fg_color=None, glow_ring=False, parent=None):
         super().__init__(parent)
         self.icon_type = icon_type
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.bg_color = bg_color or QColor(39, 39, 42)
         self.fg_color = fg_color or QColor(228, 228, 231)
+        self.glow_ring = glow_ring
         self.hovered = False
         self.pressed = False
 
@@ -607,7 +744,21 @@ class AppleIconButton(QPushButton):
 
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(bg))
-        p.drawEllipse(rect)
+        if self.glow_ring:
+            r_in = QRectF(1.8, 1.8, self.width() - 3.6, self.height() - 3.6)
+            glow_bg = QRadialGradient(rect.center(), self.width() * 0.52)
+            glow_bg.setColorAt(0.0, QColor(30, 64, 175, 195))
+            glow_bg.setColorAt(0.75, QColor(14, 30, 68, 220))
+            glow_bg.setColorAt(1.0, QColor(56, 189, 248, 140))
+            p.setBrush(QBrush(glow_bg))
+            p.drawEllipse(r_in)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(56, 189, 248, 200), 3.2))
+            p.drawEllipse(r_in)
+            p.setPen(QPen(QColor(224, 242, 254, 255), 1.5))
+            p.drawEllipse(r_in)
+        else:
+            p.drawEllipse(rect)
 
         fg = self.fg_color
         if self.hovered and fg == QColor(228, 228, 231):
@@ -770,12 +921,20 @@ class AppleChipButton(QPushButton):
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
 
         w, h = self.width(), self.height()
-        bg = QColor(48, 48, 54) if self.is_active else (QColor(36, 36, 42) if self.hovered else QColor(26, 26, 30))
-        border_col = QColor(82, 82, 91) if self.is_active else (QColor(55, 55, 62) if self.hovered else QColor(42, 42, 48))
-
-        p.setPen(QPen(border_col, 0.8))
-        p.setBrush(QBrush(bg))
-        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 11.0, 11.0)
+        if self.is_active:
+            grad = QLinearGradient(0, 0, w, 0)
+            grad.setColorAt(0.0, QColor(37, 99, 235))
+            grad.setColorAt(0.55, QColor(14, 165, 233))
+            grad.setColorAt(1.0, QColor(34, 211, 238))
+            p.setPen(QPen(QColor(186, 230, 253, 255), 1.4))
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(QRectF(0.6, 0.6, w - 1.2, h - 1.2), 11.0, 11.0)
+        else:
+            bg = QColor(255, 255, 255, 52) if self.hovered else QColor(255, 255, 255, 30)
+            border_col = QColor(255, 255, 255, 95) if self.hovered else QColor(255, 255, 255, 55)
+            p.setPen(QPen(border_col, 0.9))
+            p.setBrush(QBrush(bg))
+            p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 11.0, 11.0)
 
         fg = QColor(255, 255, 255) if self.is_active else (QColor(244, 244, 245) if self.hovered else QColor(212, 212, 216))
 
@@ -898,52 +1057,69 @@ class AppleAlbumArtWidget(QWidget):
         super().__init__(parent)
         self.setFixedSize(40, 40)
         self.pixmap = None
+        self.old_pixmap = None
         self.current_path = ""
+        self._flip_active = False
+        self._flip_start = 0.0
+        self._flip_duration = 0.42
+        self._flip_timer = QTimer(self)
+        self._flip_timer.timeout.connect(self._tick_flip)
 
-    def set_album_art(self, art_source):
-        """Sets the album art from a file path or QPixmap. Pass None to show default Apple Music icon."""
-        if not art_source:
-            if self.pixmap is not None:
-                self.pixmap = None
-                self.current_path = ""
-                self.update()
-            return
+    def _tick_flip(self):
+        elapsed = time.time() - self._flip_start
+        if elapsed >= self._flip_duration:
+            self._flip_active = False
+            self.old_pixmap = None
+            self._flip_timer.stop()
+        self.update()
+
+    def trigger_flip(self, prev_px=None):
+        if prev_px is not None:
+            self.old_pixmap = prev_px
+        self._flip_active = True
+        self._flip_start = time.time()
+        if not self._flip_timer.isActive():
+            self._flip_timer.start(16)
+        self.update()
+
+    def set_album_art(self, art_source, animate_flip=False):
+        """Sets the album art from a file path or QPixmap. Optionally triggers a right-to-left 3D flip."""
+        prev_px = self.pixmap
+        new_px = None
+        new_path = ""
 
         if isinstance(art_source, str):
-            if art_source == self.current_path and self.pixmap is not None:
+            if art_source == self.current_path and self.pixmap is not None and not animate_flip:
                 return
-            if os.path.exists(art_source):
+            if art_source and os.path.exists(art_source):
                 px = QPixmap(art_source)
                 if not px.isNull():
-                    self.pixmap = px
-                    self.current_path = art_source
-                    self.update()
-                    return
+                    new_px = px
+                    new_path = art_source
         elif isinstance(art_source, QPixmap) and not art_source.isNull():
-            self.pixmap = art_source
-            self.current_path = ""
-            self.update()
+            new_px = art_source
+
+        if new_px is None and self.pixmap is None and not animate_flip:
             return
 
-        if self.pixmap is not None:
-            self.pixmap = None
-            self.current_path = ""
+        changed = (new_path != self.current_path) or ((new_px is None) != (prev_px is None))
+        self.pixmap = new_px
+        self.current_path = new_path
+
+        if animate_flip or (changed and (prev_px is not None or new_px is not None)):
+            self.trigger_flip(prev_px)
+        else:
             self.update()
 
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-
+    def _draw_cover(self, p, px):
         rect = QRectF(0, 0, self.width(), self.height())
-
-        # If live album art photo is loaded, render rounded image with Apple-style glass border
-        if self.pixmap and not self.pixmap.isNull():
+        if px and not px.isNull():
             path = QPainterPath()
             path.addRoundedRect(rect, 10.0, 10.0)
+            p.save()
             p.setClipPath(path)
 
-            scaled = self.pixmap.scaled(
+            scaled = px.scaled(
                 self.size(),
                 Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                 Qt.TransformationMode.SmoothTransformation
@@ -951,10 +1127,9 @@ class AppleAlbumArtWidget(QWidget):
             sx = (scaled.width() - self.width()) // 2
             sy = (scaled.height() - self.height()) // 2
             p.drawPixmap(0, 0, scaled, sx, sy, self.width(), self.height())
+            p.restore()
 
-            # Subtle Apple glass border
-            p.setClipping(False)
-            p.setPen(QPen(QColor(255, 255, 255, 30), 1.0))
+            p.setPen(QPen(QColor(255, 255, 255, 48), 1.0))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 10.0, 10.0)
             return
@@ -964,7 +1139,7 @@ class AppleAlbumArtWidget(QWidget):
         grad.setColorAt(0.0, QColor(250, 45, 72))
         grad.setColorAt(1.0, QColor(251, 113, 133))
 
-        p.setPen(QPen(QColor(255, 255, 255, 35), 0.8))
+        p.setPen(QPen(QColor(255, 255, 255, 45), 0.8))
         p.setBrush(QBrush(grad))
         p.drawRoundedRect(rect, 10.0, 10.0)
 
@@ -986,6 +1161,109 @@ class AppleAlbumArtWidget(QWidget):
         beam.closeSubpath()
         p.drawPath(beam)
         p.restore()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+        if self._flip_active:
+            raw_t = min(1.0, max(0.0, (time.time() - self._flip_start) / self._flip_duration))
+            # Smooth cubic ease
+            t = 4 * raw_t * raw_t * raw_t if raw_t < 0.5 else 1 - pow(-2 * raw_t + 2, 3) / 2.0
+            angle = t * math.pi
+            cos_a = math.cos(angle)
+            sin_a = math.sin(angle)
+            scale_x = max(0.03, abs(cos_a))
+            active_px = self.old_pixmap if t < 0.5 else self.pixmap
+
+            w = float(self.width())
+            h = float(self.height())
+            cx, cy = w / 2.0, h / 2.0
+
+            # Right-to-left 3D horizontal page-flip perspective transform
+            skew_y = (-0.16 if t < 0.5 else 0.16) * sin_a
+            xf = QTransform()
+            xf.translate(cx, cy)
+            xf.shear(0.0, skew_y)
+            xf.scale(scale_x, 1.0 - 0.06 * sin_a)
+            xf.translate(-cx, -cy)
+            p.setTransform(xf)
+            self._draw_cover(p, active_px)
+
+            # Edge-on 3D shading sheen during flip
+            if sin_a > 0.08:
+                shade_path = QPainterPath()
+                shade_path.addRoundedRect(QRectF(0, 0, w, h), 10.0, 10.0)
+                p.setClipPath(shade_path)
+                p.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, int(115 * sin_a)))
+            p.resetTransform()
+            return
+
+        self._draw_cover(p, self.pixmap)
+
+
+class AppleTrackProgressWidget(QWidget):
+    """
+    Glowing cyan-to-white track progress bar with white glowing dot knob and elapsed/total time.
+    """
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(16)
+        self.pos_sec = 0
+        self.dur_sec = 0
+
+    def set_timeline(self, pos_sec, dur_sec):
+        self.pos_sec = max(0, int(pos_sec))
+        self.dur_sec = max(0, int(dur_sec))
+        self.update()
+
+    @staticmethod
+    def _fmt(sec):
+        m, s = divmod(max(0, int(sec)), 60)
+        return f"{m}:{s:02d}"
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        w = float(self.width())
+        h = float(self.height())
+        cy = h / 2.0
+
+        time_str = f"{self._fmt(self.pos_sec)} / {self._fmt(self.dur_sec)}" if self.dur_sec > 0 else "--:-- / --:--"
+        font = QFont("Segoe UI Variable Text", 8, QFont.Weight.DemiBold)
+        fm = QFontMetricsF(font)
+        tw = fm.horizontalAdvance(time_str) + 4.0
+
+        bar_x = 2.0
+        bar_w = max(24.0, w - tw - 8.0)
+
+        # Track background
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(63, 63, 70, 170))
+        p.drawRoundedRect(QRectF(bar_x, cy - 1.5, bar_w, 3.0), 1.5, 1.5)
+
+        ratio = min(1.0, float(self.pos_sec) / float(self.dur_sec)) if self.dur_sec > 0 else 0.0
+        fill_w = bar_w * ratio
+        if fill_w > 1.0:
+            grad = QLinearGradient(bar_x, 0, bar_x + fill_w, 0)
+            grad.setColorAt(0.0, QColor(34, 211, 238))
+            grad.setColorAt(1.0, QColor(186, 230, 253))
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(QRectF(bar_x, cy - 1.5, fill_w, 3.0), 1.5, 1.5)
+
+        # Glowing white dot knob
+        kx = bar_x + fill_w
+        p.setBrush(QColor(56, 189, 248, 185))
+        p.drawEllipse(QPointF(kx, cy), 5.2, 5.2)
+        p.setBrush(QColor(255, 255, 255))
+        p.drawEllipse(QPointF(kx, cy), 2.9, 2.9)
+
+        # Timestamp readout
+        p.setPen(QColor(212, 212, 216))
+        p.setFont(font)
+        p.drawText(QRectF(w - tw, 0, tw, h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, time_str)
 
 
 class AppleVolumeHUD(QWidget):
@@ -1114,6 +1392,354 @@ class AppleVectorIconWidget(QWidget):
             p.fillRect(QRectF(cx - 2.5, cy + 3.5, 3.0, 1.0), fg)
 
 
+class AppleVerticalPillSlider(QWidget):
+    """
+    Control-Center style vertical rounded pill slider (bottom-up white fill)
+    with embedded vector icon and percentage readout.
+    """
+    valueChanged = pyqtSignal(int)
+
+    def __init__(self, icon_type="speaker", accent_color=QColor(59, 130, 246), initial=50, parent=None):
+        super().__init__(parent)
+        self.icon_type = icon_type
+        self.accent_color = accent_color
+        self._value = max(0, min(100, int(initial)))
+        self._visual_val = float(self._value)
+        self._slider_down = False
+        self.setFixedSize(50, 96)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._ease_timer = QTimer(self)
+        self._ease_timer.timeout.connect(self._tick_ease)
+
+    def _tick_ease(self):
+        diff = float(self._value) - self._visual_val
+        if abs(diff) < 0.35:
+            self._visual_val = float(self._value)
+            self._ease_timer.stop()
+        else:
+            self._visual_val += diff * 0.35
+        self.update()
+
+    def value(self):
+        return self._value
+
+    def setValue(self, val):
+        val = max(0, min(100, int(val)))
+        if val != self._value:
+            self._value = val
+            if self._slider_down:
+                self._visual_val = float(val)
+                if self._ease_timer.isActive():
+                    self._ease_timer.stop()
+                self.update()
+            else:
+                if not self._ease_timer.isActive():
+                    self._ease_timer.start(16)
+            if not self.signalsBlocked():
+                self.valueChanged.emit(self._value)
+
+    def isSliderDown(self):
+        return self._slider_down
+
+    def _val_from_y(self, y):
+        h = max(1.0, float(self.height()))
+        ratio = 1.0 - (float(y) / h)
+        return max(0, min(100, int(round(ratio * 100.0))))
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._slider_down = True
+            self.setValue(self._val_from_y(e.position().y()))
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._slider_down:
+            self.setValue(self._val_from_y(e.position().y()))
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        self._slider_down = False
+        super().mouseReleaseEvent(e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = float(self.width())
+        h = float(self.height())
+        radius = 18.0
+
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), radius, radius)
+
+        p.save()
+        p.setClipPath(clip_path)
+
+        # Deep sapphire frosted glass track
+        track_grad = QLinearGradient(0, 0, 0, h)
+        track_grad.setColorAt(0.0, QColor(24, 38, 66, 220))
+        track_grad.setColorAt(1.0, QColor(12, 20, 38, 236))
+        p.fillRect(QRectF(0, 0, w, h), track_grad)
+
+        # Smooth bottom-up ice-white glossy fill
+        fill_h = (self._visual_val / 100.0) * h
+        fill_top = h - fill_h
+        if fill_h > 0.5:
+            fill_grad = QLinearGradient(0, fill_top, 0, h)
+            fill_grad.setColorAt(0.0, QColor(255, 255, 255))
+            fill_grad.setColorAt(0.45, QColor(240, 249, 255))
+            fill_grad.setColorAt(1.0, QColor(224, 242, 254))
+            p.fillRect(QRectF(0, fill_top, w, fill_h), fill_grad)
+            if fill_top > 3.0 and fill_top < h - 3.0:
+                p.fillRect(QRectF(0, fill_top, w, 1.2), QColor(255, 255, 255, 220))
+
+        p.restore()
+
+        # Subtle cyan glass rim border
+        rim = QLinearGradient(0, 0, 0, h)
+        rim.setColorAt(0.0, QColor(186, 230, 253, 175))
+        rim.setColorAt(0.5, QColor(56, 189, 248, 95))
+        rim.setColorAt(1.0, QColor(56, 189, 248, 65))
+        p.setPen(QPen(rim, 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), radius, radius)
+
+        # High-DPI crisp vector percentage text at top
+        txt_col = QColor(15, 23, 42) if fill_top < 24 else QColor(248, 250, 252)
+        font = QFont("Segoe UI Variable Display")
+        font.setPointSizeF(8.5)
+        font.setWeight(QFont.Weight.Bold)
+        fm = QFontMetricsF(font)
+        pct_str = f"{self._value}%"
+        tw = fm.horizontalAdvance(pct_str)
+        tx = (w - tw) / 2.0
+        ty = 6.0 + fm.ascent()
+        tpath = QPainterPath()
+        tpath.addText(QPointF(tx, ty), font, pct_str)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(txt_col))
+        p.drawPath(tpath)
+
+        # Icon cleanly centered near bottom
+        cx = w / 2.0
+        cy = h - 17.0
+        icon_col = self.accent_color if fill_top < (cy + 5) else QColor(248, 250, 252)
+        p.setPen(QPen(icon_col, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+        if self.icon_type == "sun":
+            p.setBrush(QBrush(icon_col))
+            p.drawEllipse(QPointF(cx, cy), 3.4, 3.4)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for i in range(8):
+                ang = i * (math.pi / 4.0)
+                p.drawLine(
+                    QPointF(cx + math.cos(ang) * 5.2, cy + math.sin(ang) * 5.2),
+                    QPointF(cx + math.cos(ang) * 7.3, cy + math.sin(ang) * 7.3),
+                )
+        else:
+            sp = QPainterPath()
+            sp.moveTo(cx - 5.5, cy - 2.3)
+            sp.lineTo(cx - 2.8, cy - 2.3)
+            sp.lineTo(cx + 0.6, cy - 5.2)
+            sp.lineTo(cx + 0.6, cy + 5.2)
+            sp.lineTo(cx - 2.8, cy + 2.3)
+            sp.lineTo(cx - 5.5, cy + 2.3)
+            sp.closeSubpath()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(icon_col))
+            p.drawPath(sp)
+            p.setPen(QPen(icon_col, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawArc(QRectF(cx + 0.6, cy - 3.6, 4.6, 7.2), -45 * 16, 90 * 16)
+            p.drawArc(QRectF(cx + 1.6, cy - 5.6, 6.2, 11.2), -45 * 16, 90 * 16)
+
+
+class AppleControlToggleTile(QWidget):
+    """
+    Control-Center split-action pill tile for Wi-Fi, Bluetooth, Airplane Mode, and Hotspot.
+    - Clicking the left circular logo toggles On/Off (`toggled_clicked`).
+    - Clicking the right side text/space opens that item's Windows Settings (`settings_clicked`).
+    """
+    toggled_clicked = pyqtSignal()
+    settings_clicked = pyqtSignal()
+
+    def __init__(self, icon_type, title, subtitle="Off", active=False, parent=None):
+        super().__init__(parent)
+        self.icon_type = icon_type
+        self.title_text = title
+        self.subtitle_text = subtitle
+        self.is_active = active
+        self._hover_zone = None  # 'icon' | 'side' | None
+        self.setFixedHeight(45)
+        self.setMouseTracking(True)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+
+    def set_state(self, active, subtitle=None):
+        self.is_active = active
+        if subtitle is not None:
+            self.subtitle_text = subtitle
+        self.update()
+
+    def _zone_at(self, pos_x):
+        return 'icon' if pos_x <= 38.0 else 'side'
+
+    def mouseMoveEvent(self, e):
+        zone = self._zone_at(e.position().x())
+        if zone != self._hover_zone:
+            self._hover_zone = zone
+            self.update()
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        self._hover_zone = None
+        self.update()
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            if self._zone_at(e.position().x()) == 'icon':
+                self.toggled_clicked.emit()
+            else:
+                self.settings_clicked.emit()
+        super().mousePressEvent(e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = float(self.width())
+        h = float(self.height())
+
+        # Sapphire frosted glass tile fill with subtle cyan glass bevel border
+        glass = QLinearGradient(0, 0, w * 0.4, h)
+        if self._hover_zone == 'side':
+            glass.setColorAt(0.0, QColor(48, 80, 132, 190))
+            glass.setColorAt(1.0, QColor(22, 38, 70, 210))
+        elif self._hover_zone == 'icon':
+            glass.setColorAt(0.0, QColor(40, 68, 114, 185))
+            glass.setColorAt(1.0, QColor(18, 32, 58, 205))
+        else:
+            glass.setColorAt(0.0, QColor(34, 56, 96, 170))
+            glass.setColorAt(0.6, QColor(20, 34, 62, 185))
+            glass.setColorAt(1.0, QColor(14, 24, 46, 200))
+
+        rim = QLinearGradient(0, 0, 0, h)
+        if self._hover_zone:
+            rim.setColorAt(0.0, QColor(186, 230, 253, 215))
+            rim.setColorAt(1.0, QColor(56, 189, 248, 125))
+        else:
+            rim.setColorAt(0.0, QColor(186, 230, 253, 145))
+            rim.setColorAt(0.5, QColor(56, 189, 248, 80))
+            rim.setColorAt(1.0, QColor(56, 189, 248, 45))
+
+        p.setPen(QPen(rim, 1.0))
+        p.setBrush(QBrush(glass))
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 16.0, 16.0)
+
+        # Left circular icon badge (click zone 1: toggle on/off)
+        badge_r = 13.5
+        bx = 8.5 + badge_r
+        by = h / 2.0
+        if self._hover_zone == 'icon':
+            p.setPen(QPen(QColor(186, 230, 253, 200), 1.4))
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+        badge_bg = QColor(255, 255, 255) if self.is_active else (QColor(52, 74, 110, 220) if self._hover_zone == 'icon' else QColor(36, 52, 82, 205))
+        p.setBrush(QBrush(badge_bg))
+        p.drawEllipse(QPointF(bx, by), badge_r, badge_r)
+
+        icon_fg = QColor(29, 78, 216) if self.is_active else QColor(241, 245, 249)
+        p.setPen(QPen(icon_fg, 1.45, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+        if self.icon_type == "wifi":
+            # Full 3 concentric signal arcs + crisp center dot
+            p.drawArc(QRectF(bx - 7.4, by - 4.4, 14.8, 14.8), 45 * 16, 90 * 16)
+            p.drawArc(QRectF(bx - 5.0, by - 2.0, 10.0, 10.0), 45 * 16, 90 * 16)
+            p.drawArc(QRectF(bx - 2.6, by + 0.4, 5.2, 5.2), 45 * 16, 90 * 16)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(icon_fg))
+            p.drawEllipse(QPointF(bx, by + 4.4), 1.35, 1.35)
+        elif self.icon_type == "bluetooth":
+            bt = QPainterPath()
+            bt.moveTo(bx - 2.8, by - 2.6)
+            bt.lineTo(bx + 2.8, by + 2.6)
+            bt.lineTo(bx, by + 5.4)
+            bt.lineTo(bx, by - 5.4)
+            bt.lineTo(bx + 2.8, by - 2.6)
+            bt.lineTo(bx - 2.8, by + 2.6)
+            p.drawPath(bt)
+        elif self.icon_type == "airplane":
+            # Crisp right-facing aircraft icon matching reference
+            ap = QPainterPath()
+            ap.moveTo(bx + 6.2, by)          # Nose tip
+            ap.lineTo(bx + 1.8, by - 1.2)    # Fuselage top front
+            ap.lineTo(bx - 1.2, by - 5.8)    # Top wing tip
+            ap.lineTo(bx - 2.6, by - 5.8)    # Top wing trailing
+            ap.lineTo(bx - 0.6, by - 1.2)    # Wing root top
+            ap.lineTo(bx - 4.2, by - 1.0)    # Tail root top
+            ap.lineTo(bx - 5.6, by - 2.8)    # Tail fin top
+            ap.lineTo(bx - 6.4, by - 2.8)
+            ap.lineTo(bx - 5.4, by)          # Rear tip
+            ap.lineTo(bx - 6.4, by + 2.8)
+            ap.lineTo(bx - 5.6, by + 2.8)    # Tail fin bottom
+            ap.lineTo(bx - 4.2, by + 1.0)    # Tail root bottom
+            ap.lineTo(bx - 0.6, by + 1.2)    # Wing root bottom
+            ap.lineTo(bx - 2.6, by + 5.8)    # Bottom wing trailing
+            ap.lineTo(bx - 1.2, by + 5.8)    # Bottom wing tip
+            ap.lineTo(bx + 1.8, by + 1.2)    # Fuselage bottom front
+            ap.closeSubpath()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(icon_fg))
+            p.drawPath(ap)
+        elif self.icon_type == "hotspot":
+            # Personal hotspot antenna (( • )) matching reference
+            p.setPen(QPen(icon_fg, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            # Outer left & right arcs
+            p.drawArc(QRectF(bx - 6.6, by - 5.2, 13.2, 10.4), 135 * 16, 90 * 16)
+            p.drawArc(QRectF(bx - 6.6, by - 5.2, 13.2, 10.4), -45 * 16, 90 * 16)
+            # Inner left & right arcs
+            p.drawArc(QRectF(bx - 4.1, by - 3.3, 8.2, 6.6), 135 * 16, 90 * 16)
+            p.drawArc(QRectF(bx - 4.1, by - 3.3, 8.2, 6.6), -45 * 16, 90 * 16)
+            # Mast stem & center node
+            p.drawLine(QPointF(bx, by + 0.6), QPointF(bx, by + 4.4))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(icon_fg))
+            p.drawEllipse(QPointF(bx, by - 0.3), 1.4, 1.4)
+
+        # Crisp vector Title + Subtitle (click zone 2: open Windows Settings)
+        tx = bx + badge_r + 9.0
+        tw = max(10.0, w - tx - 17.0)
+        font_t = QFont("Segoe UI Variable Display", 9, QFont.Weight.Bold)
+        fm_t = QFontMetricsF(font_t)
+        el_t = fm_t.elidedText(self.title_text, Qt.TextElideMode.ElideRight, tw)
+        t_path = QPainterPath()
+        t_path.addText(QPointF(tx, 7.0 + fm_t.ascent()), font_t, el_t)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(QColor(255, 255, 255)))
+        p.drawPath(t_path)
+
+        sub_col = QColor(186, 230, 253) if self.is_active else QColor(180, 192, 214)
+        font_s = QFont("Segoe UI Variable Text", 8, QFont.Weight.Medium)
+        fm_s = QFontMetricsF(font_s)
+        el_s = fm_s.elidedText(self.subtitle_text, Qt.TextElideMode.ElideRight, tw)
+        s_path = QPainterPath()
+        s_path.addText(QPointF(tx, 22.0 + fm_s.ascent()), font_s, el_s)
+        p.setBrush(QBrush(sub_col))
+        p.drawPath(s_path)
+
+        # Subtle settings chevron › on the right side
+        chev_col = QColor(240, 249, 255, 230) if self._hover_zone == 'side' else QColor(186, 230, 253, 120)
+        p.setPen(QPen(chev_col, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        cx_arr = w - 10.5
+        cy_arr = h / 2.0
+        chev = QPainterPath()
+        chev.moveTo(cx_arr - 2.0, cy_arr - 3.2)
+        chev.lineTo(cx_arr + 1.3, cy_arr)
+        chev.lineTo(cx_arr - 2.0, cy_arr + 3.2)
+        p.drawPath(chev)
+
+
 # ==========================================
 # MAIN APPLE DYNAMIC NOTCH
 # ==========================================
@@ -1133,7 +1759,12 @@ class AppleDynamicNotch(QWidget):
 
         self.EXPANDED_W = 450
         self.EXPANDED_H = 88
+        self.EXPANDED_CONTROLS_H = 152
         self.EXPANDED_RADIUS = 24
+
+        # Fixed outer layered HWND canvas (never resizes -> 0 CreateDIBSection glitches on Windows 11)
+        self.CANVAS_W = 462
+        self.CANVAS_H = 158
 
         self._current_radius = self.COLLAPSED_RADIUS
         self._current_size = QSize(self.COLLAPSED_W, self.COLLAPSED_H)
@@ -1142,10 +1773,20 @@ class AppleDynamicNotch(QWidget):
         self.is_pinned = False
         self.last_ac_status = None
         self.has_active_media = False
+        self._last_song_title = ""
+        self._dwm_blur_applied = False
+
+        # Diagonal circular song-change wave state (top-left -> down-right, medium smooth pace)
+        self._song_wave_active = False
+        self._song_wave_start = 0.0
+        self._song_wave_duration = 1.65
+        self._song_wave_timer = QTimer(self)
+        self._song_wave_timer.timeout.connect(self._tick_song_wave)
 
         # Services
         self.audio = AudioController()
         self.display = DisplayController()
+        self.network = NetworkController()
         self.clipboard_svc = ClipboardService()
         self.ai = LocalAIService(endpoint=db.get_setting("ollama_url", "http://localhost:11434"))
         self.ai_worker = None
@@ -1167,6 +1808,8 @@ class AppleDynamicNotch(QWidget):
         self.clipboard_svc.item_added.connect(self.on_clipboard_item_added)
         self.audio.volume_changed.connect(self.on_system_volume_changed)
         self.display.brightness_changed.connect(self.on_system_brightness_changed)
+        self.network.status_updated.connect(self.on_network_status_updated)
+        self.network.refresh_async()
         self.ai.status_changed.connect(self.on_ai_status_changed)
 
         # Media Worker Thread
@@ -1186,14 +1829,14 @@ class AppleDynamicNotch(QWidget):
         self.tick_timer.timeout.connect(self.update_system_stats)
         self.tick_timer.start(1000)
 
-        # Waveform animation timer (Real-time 30 FPS audio sync)
+        # Waveform animation timer (Smooth fluid sync)
         self.wave_timer = QTimer(self)
         self.wave_timer.timeout.connect(self.animate_waveform)
-        self.wave_timer.start(35)
+        self.wave_timer.start(28)
 
         self.media_poll_timer = QTimer(self)
         self.media_poll_timer.timeout.connect(self.poll_media_session)
-        self.media_poll_timer.start(2500)
+        self.media_poll_timer.start(900)
 
         self.ai_check_timer = QTimer(self)
         self.ai_check_timer.timeout.connect(self.check_ai_status)
@@ -1220,13 +1863,40 @@ class AppleDynamicNotch(QWidget):
             self._screen_w = 1920
             self._screen_y = 0
 
-    def apply_centering(self, w, h):
-        """Calculates exact dead-center coordinates on primary display and locks window size."""
+    def showEvent(self, event):
+        super().showEvent(event)
+
+    def _enable_dwm_blur(self):
+        # Pure GPU translucent Liquid Glass avoids Win32 SetWindowRgn hover/expand flicker
+        self._dwm_blur_applied = True
+
+    def _update_window_region(self, w, h, radius):
+        pass
+
+    def trigger_song_change_wave(self):
+        self._song_wave_active = True
+        self._song_wave_start = time.time()
+        if not self._song_wave_timer.isActive():
+            self._song_wave_timer.start(16)
+        self.update()
+
+    def _tick_song_wave(self):
+        if (time.time() - self._song_wave_start) >= self._song_wave_duration:
+            self._song_wave_active = False
+            self._song_wave_timer.stop()
+        self.update()
+
+    def apply_centering(self, w=None, h=None):
+        """Centers the fixed static transparent canvas once at top-center of primary display."""
         if not hasattr(self, "_screen_w"):
             self._cache_screen_geometry()
-        x = self._screen_x + (self._screen_w - w) // 2
+        x = self._screen_x + (self._screen_w - self.CANVAS_W) // 2
         y = self._screen_y
-        self.setGeometry(x, y, w, h)
+        self.setGeometry(x, y, self.CANVAS_W, self.CANVAS_H)
+
+    def _set_pill_mask(self, pill_w, pill_h):
+        mx = (self.CANVAS_W - int(pill_w)) // 2 - 4
+        self.setMask(QRegion(mx, 0, int(pill_w) + 8, int(pill_h) + 6, QRegion.RegionType.Rectangle))
 
     def set_notch_size(self, size):
         self._current_size = size
@@ -1234,52 +1904,48 @@ class AppleDynamicNotch(QWidget):
         total_delta = float(self.EXPANDED_W - self.COLLAPSED_W)
         if total_delta > 0:
             progress = max(0.0, min(1.0, (w - self.COLLAPSED_W) / total_delta))
-            # Smoothly interpolate radius matching window width progress
             self._current_radius = self.COLLAPSED_RADIUS + progress * (self.EXPANDED_RADIUS - self.COLLAPSED_RADIUS)
 
-            # Crisp direct state swap without blurry raster graphics effects
+            # Switch inner content views cleanly when pill width fits content cleanly
             if self.current_state == self.STATE_EXPANDED:
-                if progress > 0.35 and not self.expanded_view.isVisible():
+                if progress > 0.72 and not self.expanded_view.isVisible():
                     self.collapsed_view.hide()
                     self.expanded_view.show()
-                elif progress <= 0.35 and not self.collapsed_view.isVisible():
+                elif progress <= 0.28 and not self.collapsed_view.isVisible():
                     self.expanded_view.hide()
                     self.collapsed_view.show()
+                elif 0.28 < progress <= 0.72:
+                    if self.collapsed_view.isVisible():
+                        self.collapsed_view.hide()
             else:
-                if progress < 0.65 and not self.collapsed_view.isVisible():
+                if progress < 0.25 and not self.collapsed_view.isVisible():
                     self.expanded_view.hide()
                     self.collapsed_view.show()
-                elif progress >= 0.65 and not self.expanded_view.isVisible():
-                    self.collapsed_view.hide()
-                    self.expanded_view.show()
+                elif progress <= 0.75 and self.expanded_view.isVisible():
+                    self.expanded_view.hide()
 
-        self.apply_centering(size.width(), size.height())
+        self.update()
 
     notch_size = pyqtProperty(QSize, get_notch_size, set_notch_size)
 
     def setup_ui(self):
-        # 1. Collapsed View
+        # 1. Collapsed View (centered inside fixed static canvas)
         self.setup_collapsed_view()
         self.collapsed_view.setParent(self)
         self.collapsed_view.setFixedSize(self.COLLAPSED_W, self.COLLAPSED_H)
+        self.collapsed_view.move((self.CANVAS_W - self.COLLAPSED_W) // 2, 0)
 
-        # 2. Expanded View
+        # 2. Expanded View (centered inside fixed static canvas)
         self.setup_expanded_view()
         self.expanded_view.setParent(self)
         self.expanded_view.setFixedSize(self.EXPANDED_W, self.EXPANDED_H)
+        self.expanded_view.move((self.CANVAS_W - self.EXPANDED_W) // 2, 0)
 
-        # Initial positioning & visibility (Native direct rendering, zero blur)
         self.collapsed_view.show()
         self.expanded_view.hide()
-        self.collapsed_view.move(0, 0)
-        self.expanded_view.move((self.COLLAPSED_W - self.EXPANDED_W) // 2, 0)
+        self._set_pill_mask(self.COLLAPSED_W, self.COLLAPSED_H)
 
     def resizeEvent(self, event):
-        w = self.width()
-        if hasattr(self, "collapsed_view"):
-            self.collapsed_view.move((w - self.COLLAPSED_W) // 2, 0)
-        if hasattr(self, "expanded_view"):
-            self.expanded_view.move((w - self.EXPANDED_W) // 2, 0)
         super().resizeEvent(event)
 
     # ==========================================
@@ -1288,40 +1954,31 @@ class AppleDynamicNotch(QWidget):
     def setup_collapsed_view(self):
         self.collapsed_view = QWidget()
         layout = QHBoxLayout(self.collapsed_view)
-        layout.setContentsMargins(6, 0, 6, 0)
-        layout.setSpacing(0)
+        layout.setContentsMargins(10, 0, 10, 0)
+        layout.setSpacing(6)
 
-        # Left Container: Vector Battery Capsule (fixed 90px to guarantee symmetry)
-        left_container = QWidget()
-        left_container.setFixedWidth(90)
-        left_layout = QHBoxLayout(left_container)
-        left_layout.setContentsMargins(2, 0, 0, 0)
-        left_layout.setSpacing(0)
-        self.c_battery_widget = AppleBatteryWidget()
-        left_layout.addWidget(self.c_battery_widget)
-        left_layout.addStretch()
-        layout.addWidget(left_container)
+        # Left: White Battery % + Green Capsule + Lightning Bolt
+        self.c_battery_widget = AppleBatteryWidget(show_bolt=True)
+        layout.addWidget(self.c_battery_widget)
 
-        layout.addStretch()
+        layout.addWidget(ApplePillDivider(13))
 
-        # Center: Animated Living Apple Face Companion (Dead Center of the Island)
-        self.c_face_widget = AppleFaceCompanionWidget(size=26)
+        # Center: Ringed Animated Living Face Companion
+        self.c_face_widget = AppleFaceCompanionWidget(size=24, show_ring=True)
         layout.addWidget(self.c_face_widget)
 
-        layout.addStretch()
+        layout.addWidget(ApplePillDivider(13))
 
-        # Right Container: Animated 10-bar Dual-burst Sound Wave + Vector Clock (fixed 90px)
-        right_container = QWidget()
-        right_container.setFixedWidth(90)
-        right_layout = QHBoxLayout(right_container)
-        right_layout.setContentsMargins(0, 0, 2, 0)
-        right_layout.setSpacing(6)
-        right_layout.addStretch()
-        self.c_wave_widget = AppleWaveformWidget()
-        right_layout.addWidget(self.c_wave_widget)
+        # Right-Center: Cyan-to-Purple Dual-Burst Sound Wave
+        self.c_wave_widget = AppleWaveformWidget(gradient_mode=True)
+        layout.addWidget(self.c_wave_widget)
+
+        layout.addWidget(ApplePillDivider(13))
+
+        # Far Right: Crisp White Vector Clock
         self.c_clock_widget = AppleClockWidget()
-        right_layout.addWidget(self.c_clock_widget)
-        layout.addWidget(right_container)
+        self.c_clock_widget.setFixedSize(36, 16)
+        layout.addWidget(self.c_clock_widget)
 
     # ==========================================
     # 2. EXPANDED VIEW (Sleek Apple Dynamic Island)
@@ -1347,14 +2004,16 @@ class AppleDynamicNotch(QWidget):
 
         top_bar.addStretch()
 
+        top_bar.addWidget(ApplePillDivider(13))
+
         # Living Face Companion in Expanded View
-        self.exp_face_widget = AppleFaceCompanionWidget(size=24)
+        self.exp_face_widget = AppleFaceCompanionWidget(size=22, show_ring=True)
         top_bar.addWidget(self.exp_face_widget)
 
         top_bar.addStretch()
 
-        # Vector mini battery for expanded view
-        self.exp_battery_widget = AppleBatteryWidget()
+        # Vector mini battery for expanded view (white text + bolt)
+        self.exp_battery_widget = AppleBatteryWidget(show_bolt=True)
         top_bar.addWidget(self.exp_battery_widget)
 
         # Vector Apple Pin Button
@@ -1386,6 +2045,16 @@ class AppleDynamicNotch(QWidget):
         self.island_stack.setCurrentIndex(mode_idx)
         for idx, chip in enumerate(self.mode_chips):
             chip.set_active(idx == mode_idx)
+
+        target_h = self.EXPANDED_CONTROLS_H if mode_idx == 3 else self.EXPANDED_H
+        self.island_stack.setFixedHeight(108 if mode_idx == 3 else 50)
+        self.expanded_view.setFixedSize(self.EXPANDED_W, target_h)
+        if self.current_state == self.STATE_EXPANDED and self._current_size.height() != target_h:
+            self.transition_to(
+                self.EXPANDED_W, target_h, self.EXPANDED_RADIUS,
+                self.STATE_EXPANDED, 1
+            )
+
         if mode_idx == 1:
             QTimer.singleShot(50, self.ai_island_input.setFocus)
         elif mode_idx == 3:
@@ -1394,7 +2063,6 @@ class AppleDynamicNotch(QWidget):
                 self.c_vol_slider.blockSignals(True)
                 self.c_vol_slider.setValue(vol)
                 self.c_vol_slider.blockSignals(False)
-            self.c_vol_label.setText(f"{vol}%")
             self.m_vol_hud.set_volume(vol)
 
             b_val = self.display.get_brightness()
@@ -1403,7 +2071,8 @@ class AppleDynamicNotch(QWidget):
                     self.c_bright_slider.blockSignals(True)
                     self.c_bright_slider.setValue(b_val)
                     self.c_bright_slider.blockSignals(False)
-                self.c_bright_label.setText(f"{b_val}%")
+
+            self.network.refresh_async()
 
     # ==========================================
     # ISLAND MODE 0: APPLE MUSIC DYNAMIC ISLAND
@@ -1426,37 +2095,53 @@ class AppleDynamicNotch(QWidget):
         info.addWidget(self.m_title)
         info.addWidget(self.m_artist)
 
-        # Vector Mini Volume Indicator HUD & Live Synced Waveform
+        # Bottom Row: Cyan-to-Purple Waveform + Live Glowing Progress Seek Bar & Time
         bottom_row = QHBoxLayout()
         bottom_row.setSpacing(8)
         self.m_vol_hud = AppleVolumeHUD()
         self.m_vol_hud.set_volume(self.audio.get_volume())
-        bottom_row.addWidget(self.m_vol_hud)
+        self.m_vol_hud.hide()
 
-        self.m_wave_widget = AppleWaveformWidget()
+        self.m_wave_widget = AppleWaveformWidget(gradient_mode=True)
         bottom_row.addWidget(self.m_wave_widget)
-        bottom_row.addStretch()
+
+        self.m_progress_widget = AppleTrackProgressWidget()
+        bottom_row.addWidget(self.m_progress_widget, stretch=1)
         info.addLayout(bottom_row)
         layout.addLayout(info, stretch=1)
 
-        # Right: High-def Vector Playback Controls
+        # Right: High-def Vector Playback Controls with Glowing Center Button
         controls = QHBoxLayout()
-        controls.setSpacing(5)
+        controls.setSpacing(6)
 
-        prev_btn = AppleIconButton("prev", size=28, bg_color=QColor(39, 39, 42), fg_color=QColor(228, 228, 231))
-        prev_btn.clicked.connect(self.audio.prev_track)
+        prev_btn = AppleIconButton("prev", size=26, bg_color=QColor(32, 34, 42), fg_color=QColor(228, 228, 231))
+        prev_btn.clicked.connect(self.on_prev_track_clicked)
         controls.addWidget(prev_btn)
 
-        self.play_btn = AppleIconButton("play", size=32, bg_color=QColor(255, 255, 255), fg_color=QColor(0, 0, 0))
+        self.play_btn = AppleIconButton("play", size=34, bg_color=QColor(12, 18, 32), fg_color=QColor(255, 255, 255), glow_ring=True)
         self.play_btn.clicked.connect(self.on_play_pause_clicked)
         controls.addWidget(self.play_btn)
 
-        next_btn = AppleIconButton("next", size=28, bg_color=QColor(39, 39, 42), fg_color=QColor(228, 228, 231))
-        next_btn.clicked.connect(self.audio.next_track)
+        next_btn = AppleIconButton("next", size=26, bg_color=QColor(32, 34, 42), fg_color=QColor(228, 228, 231))
+        next_btn.clicked.connect(self.on_next_track_clicked)
         controls.addWidget(next_btn)
 
         layout.addLayout(controls)
         self.island_stack.addWidget(page)
+
+    def on_prev_track_clicked(self):
+        self.audio.prev_track()
+        self.trigger_song_change_wave()
+        QTimer.singleShot(180, self.poll_media_session)
+        QTimer.singleShot(450, self.poll_media_session)
+        QTimer.singleShot(800, self.poll_media_session)
+
+    def on_next_track_clicked(self):
+        self.audio.next_track()
+        self.trigger_song_change_wave()
+        QTimer.singleShot(180, self.poll_media_session)
+        QTimer.singleShot(450, self.poll_media_session)
+        QTimer.singleShot(800, self.poll_media_session)
 
     def on_play_pause_clicked(self):
         self.audio.play_pause()
@@ -1655,67 +2340,75 @@ class AppleDynamicNotch(QWidget):
             self.send_ai_prompt()
 
     # ==========================================
-    # ISLAND MODE 3: QUICK CONTROLS HUD
+    # ISLAND MODE 3: QUICK CONTROLS HUD (Control Center)
     # ==========================================
     def setup_controls_island(self):
         page = QWidget()
         layout = QHBoxLayout(page)
-        layout.setContentsMargins(6, 2, 6, 2)
-        layout.setSpacing(12)
+        layout.setContentsMargins(4, 2, 4, 2)
+        layout.setSpacing(10)
 
-        # Volume Slider with Tabular Percentage
-        vol_box = QHBoxLayout()
-        vol_box.setSpacing(6)
-        vol_icon = AppleVectorIconWidget("speaker", size=16, color=QColor(255, 255, 255))
-        vol_box.addWidget(vol_icon)
+        # Left: 2x2 Quick Toggles Grid (Wi-Fi, Bluetooth, Airplane Mode, Mobile Hotspot)
+        toggles_col = QVBoxLayout()
+        toggles_col.setSpacing(6)
 
-        self.c_vol_slider = QSlider(Qt.Orientation.Horizontal)
-        self.c_vol_slider.setRange(0, 100)
-        self.c_vol_slider.setValue(self.audio.get_volume())
-        self.c_vol_slider.setStyleSheet(self.get_apple_slider_style("#FFFFFF"))
-        self.c_vol_slider.valueChanged.connect(self.on_volume_changed)
-        vol_box.addWidget(self.c_vol_slider)
+        row1 = QHBoxLayout()
+        row1.setSpacing(6)
+        self.c_wifi_tile = AppleControlToggleTile("wifi", "Wi-Fi", "Checking...", active=True)
+        self.c_wifi_tile.toggled_clicked.connect(self.on_toggle_wifi)
+        self.c_wifi_tile.settings_clicked.connect(lambda: self.open_windows_settings("ms-settings:network-wifi"))
+        row1.addWidget(self.c_wifi_tile, stretch=1)
 
-        self.c_vol_label = AppleVectorLabel(f"{self.audio.get_volume()}%", font_size=11, font_weight=QFont.Weight.Bold, color=QColor(255, 255, 255))
-        self.c_vol_label.setFixedWidth(38)
-        vol_box.addWidget(self.c_vol_label)
-        layout.addLayout(vol_box, stretch=1)
+        self.c_bt_tile = AppleControlToggleTile("bluetooth", "Bluetooth", "Checking...", active=True)
+        self.c_bt_tile.toggled_clicked.connect(self.on_toggle_bluetooth)
+        self.c_bt_tile.settings_clicked.connect(lambda: self.open_windows_settings("ms-settings:bluetooth"))
+        row1.addWidget(self.c_bt_tile, stretch=1)
+        toggles_col.addLayout(row1)
 
-        # Brightness Slider with Tabular Percentage
-        bright_box = QHBoxLayout()
-        bright_box.setSpacing(6)
-        bright_icon = AppleVectorIconWidget("sun", size=16, color=QColor(251, 191, 36))
-        bright_box.addWidget(bright_icon)
+        row2 = QHBoxLayout()
+        row2.setSpacing(6)
+        self.c_airplane_tile = AppleControlToggleTile("airplane", "Airplane", "Off", active=False)
+        self.c_airplane_tile.toggled_clicked.connect(self.on_toggle_airplane)
+        self.c_airplane_tile.settings_clicked.connect(lambda: self.open_windows_settings("ms-settings:network-airplanemode"))
+        row2.addWidget(self.c_airplane_tile, stretch=1)
 
-        self.c_bright_slider = QSlider(Qt.Orientation.Horizontal)
-        self.c_bright_slider.setRange(0, 100)
+        self.c_hotspot_tile = AppleControlToggleTile("hotspot", "Hotspot", "Off", active=False)
+        self.c_hotspot_tile.toggled_clicked.connect(self.on_toggle_hotspot)
+        self.c_hotspot_tile.settings_clicked.connect(lambda: self.open_windows_settings("ms-settings:network-mobilehotspot"))
+        row2.addWidget(self.c_hotspot_tile, stretch=1)
+        toggles_col.addLayout(row2)
+
+        layout.addLayout(toggles_col, stretch=1)
+
+        # Right: Two Vertical Pill Sliders (Brightness & Volume)
+        sliders_row = QHBoxLayout()
+        sliders_row.setSpacing(8)
+
         b_val = self.display.get_brightness()
-        self.c_bright_slider.setValue(b_val if b_val is not None else 80)
-        self.c_bright_slider.setStyleSheet(self.get_apple_slider_style("#FBBF24"))
+        self.c_bright_slider = AppleVerticalPillSlider(
+            icon_type="sun",
+            accent_color=QColor(251, 191, 36),
+            initial=b_val if b_val is not None else 80
+        )
         self.c_bright_slider.valueChanged.connect(self.on_brightness_changed)
-        bright_box.addWidget(self.c_bright_slider)
+        sliders_row.addWidget(self.c_bright_slider)
 
-        self.c_bright_label = AppleVectorLabel(f"{b_val if b_val is not None else 80}%", font_size=11, font_weight=QFont.Weight.Bold, color=QColor(255, 255, 255))
-        self.c_bright_label.setFixedWidth(38)
-        bright_box.addWidget(self.c_bright_label)
-        layout.addLayout(bright_box, stretch=1)
+        self.c_vol_slider = AppleVerticalPillSlider(
+            icon_type="speaker",
+            accent_color=QColor(59, 130, 246),
+            initial=self.audio.get_volume()
+        )
+        self.c_vol_slider.valueChanged.connect(self.on_volume_changed)
+        sliders_row.addWidget(self.c_vol_slider)
 
+        layout.addLayout(sliders_row)
         self.island_stack.addWidget(page)
 
-    def get_apple_slider_style(self, handle_color):
-        return f"""
-            QSlider::groove:horizontal {{ height: 5px; background: #27272A; border-radius: 2px; }}
-            QSlider::sub-page:horizontal {{ background: {handle_color}; border-radius: 2px; }}
-            QSlider::handle:horizontal {{ background: #FFFFFF; width: 11px; height: 11px; margin-top: -3px; margin-bottom: -3px; border-radius: 5px; }}
-        """
-
     def on_volume_changed(self, val):
-        self.c_vol_label.setText(f"{val}%")
         self.m_vol_hud.set_volume(val)
         self.audio.set_volume(val)
 
     def on_brightness_changed(self, val):
-        self.c_bright_label.setText(f"{val}%")
         self.display.set_brightness_async(val)
 
     def on_system_volume_changed(self, vol, is_muted):
@@ -1723,7 +2416,6 @@ class AppleDynamicNotch(QWidget):
             self.c_vol_slider.blockSignals(True)
             self.c_vol_slider.setValue(vol)
             self.c_vol_slider.blockSignals(False)
-        self.c_vol_label.setText(f"{vol}%")
         self.m_vol_hud.set_volume(vol)
 
     def on_system_brightness_changed(self, val):
@@ -1731,7 +2423,40 @@ class AppleDynamicNotch(QWidget):
             self.c_bright_slider.blockSignals(True)
             self.c_bright_slider.setValue(val)
             self.c_bright_slider.blockSignals(False)
-        self.c_bright_label.setText(f"{val}%")
+
+    def on_network_status_updated(self, wifi_on, ssid, bt_on, bt_device, airplane_on, hotspot_on):
+        wifi_sub = ssid if (wifi_on and ssid) else ("On" if wifi_on else "Off")
+        bt_sub = bt_device if (bt_on and bt_device) else ("On" if bt_on else "Off")
+        self.c_wifi_tile.set_state(wifi_on, wifi_sub)
+        self.c_bt_tile.set_state(bt_on, bt_sub)
+        self.c_airplane_tile.set_state(airplane_on, "On" if airplane_on else "Off")
+        self.c_hotspot_tile.set_state(hotspot_on, "On" if hotspot_on else "Off")
+
+    def open_windows_settings(self, uri):
+        try:
+            os.startfile(uri)
+        except Exception:
+            pass
+
+    def on_toggle_wifi(self):
+        desired = not self.network.wifi_on
+        self.c_wifi_tile.set_state(desired, "Turning on..." if desired else "Off")
+        self.network.toggle_async("wifi", desired)
+
+    def on_toggle_bluetooth(self):
+        desired = not self.network.bt_on
+        self.c_bt_tile.set_state(desired, "On" if desired else "Off")
+        self.network.toggle_async("bluetooth", desired)
+
+    def on_toggle_airplane(self):
+        desired = not self.network.airplane_on
+        self.c_airplane_tile.set_state(desired, "Turning on..." if desired else "Turning off...")
+        self.network.toggle_async("airplane", desired)
+
+    def on_toggle_hotspot(self):
+        desired = not self.network.hotspot_on
+        self.c_hotspot_tile.set_state(desired, "Starting..." if desired else "Stopping...")
+        self.network.toggle_async("hotspot", desired)
 
     # ==========================================
     # DATA & MEDIA UPDATES
@@ -1739,27 +2464,39 @@ class AppleDynamicNotch(QWidget):
     def poll_media_session(self):
         if not self.media_worker.isRunning():
             self.media_worker.start()
+        else:
+            self.media_worker.request_poll()
 
-    def on_media_info_updated(self, title, artist, has_session, status="None", art_path=""):
+    def on_media_info_updated(self, title, artist, has_session, status="None", art_path="", pos_sec=0, dur_sec=0):
         self.has_active_media = has_session
         self.media_status = status  # 'Playing', 'Paused', 'Stopped', 'None'
+        self._track_pos_sec = pos_sec
+        self._track_dur_sec = dur_sec
 
         if has_session:
+            song_changed = bool(self._last_song_title and title != self._last_song_title)
+            self._last_song_title = title
             self.m_title.setText(title[:32])
             self.m_artist.setText(artist[:36])
+            self.m_progress_widget.set_timeline(pos_sec, dur_sec)
             if status == "Playing":
                 self.play_btn.set_icon_type("pause")
             else:
                 self.play_btn.set_icon_type("play")
 
-            # Sync live album art photo from playing song
+            # Sync live album art photo from playing song (flip R->L & diagonal wave on song change)
             if art_path and os.path.exists(art_path):
-                self.m_album_art.set_album_art(art_path)
+                self.m_album_art.set_album_art(art_path, animate_flip=song_changed)
             else:
-                self.m_album_art.set_album_art(None)
+                self.m_album_art.set_album_art(None, animate_flip=song_changed)
+
+            if song_changed:
+                self.trigger_song_change_wave()
         else:
+            self._last_song_title = ""
             self.m_title.setText("No active media session")
             self.m_artist.setText("Start playback on Spotify, YouTube, or Browser")
+            self.m_progress_widget.set_timeline(0, 0)
             self.play_btn.set_icon_type("play")
             self.m_album_art.set_album_art(None)
 
@@ -1809,60 +2546,75 @@ class AppleDynamicNotch(QWidget):
         self.c_battery_widget.set_status(is_plugged, pct)
         self.exp_battery_widget.set_status(is_plugged, pct)
 
+        if getattr(self, "has_active_media", False) and getattr(self, "media_status", "None") == "Playing":
+            dur = getattr(self, "_track_dur_sec", 0)
+            pos = getattr(self, "_track_pos_sec", 0)
+            if dur > 0 and pos < dur:
+                self._track_pos_sec = pos + 1
+                self.m_progress_widget.set_timeline(self._track_pos_sec, dur)
+
         if self.active_island_mode == 3 and not self.c_vol_slider.isSliderDown():
             vol = self.audio.get_volume()
             if self.c_vol_slider.value() != vol:
                 self.c_vol_slider.blockSignals(True)
                 self.c_vol_slider.setValue(vol)
                 self.c_vol_slider.blockSignals(False)
-                self.c_vol_label.setText(f"{vol}%")
                 self.m_vol_hud.set_volume(vol)
+
+        # Frequent automatic network/radio sync while Controls panel is visible (every 2s via warm daemon)
+        if self.active_island_mode == 3 and self.current_state == self.STATE_EXPANDED:
+            self._net_tick = getattr(self, "_net_tick", 0) + 1
+            if self._net_tick >= 2:
+                self._net_tick = 0
+                self.network.refresh_async()
 
     # ==========================================
     # ANIMATIONS & STATE TRANSITIONS (Symmetric Centered Spring)
     # ==========================================
     def transition_to(self, target_w, target_h, target_radius, state, view_mode):
-        if self.current_state == state and self.width() == target_w:
+        if self.current_state == state and self._current_size.width() == target_w and self._current_size.height() == target_h:
             return
 
+        prev_state = self.current_state
         self.current_state = state
         self._target_radius = target_radius
 
-        # Stop running animation to avoid stutter or fighting
         if hasattr(self, "anim") and self.anim.state() == QPropertyAnimation.State.Running:
             self.anim.stop()
 
-        # Single view active at start of transition
+        # Pre-widen mask once on expand so hover hit-test covers target bounds without resize flicker
         if state == self.STATE_EXPANDED:
+            self._set_pill_mask(target_w, max(target_h, self._current_size.height()))
+
+        if prev_state == self.STATE_EXPANDED and state == self.STATE_EXPANDED:
+            self.collapsed_view.hide()
+            self.expanded_view.show()
+        elif state == self.STATE_EXPANDED:
             self.collapsed_view.show()
             self.expanded_view.hide()
         else:
             self.expanded_view.show()
             self.collapsed_view.hide()
 
-        # Temporarily pause waveform polling during transition to dedicate 100% frame-rate to animation
-        if hasattr(self, "wave_timer") and self.wave_timer.isActive():
-            self.wave_timer.stop()
-
-        # Smooth Apple spring dynamics (180ms expand, 150ms collapse)
-        duration = 180 if state == self.STATE_EXPANDED else 150
-        easing = QEasingCurve.Type.OutCubic
+        # Silky smooth spring animation over fixed static canvas
+        duration = 230 if state == self.STATE_EXPANDED else 200
+        easing = QEasingCurve.Type.OutQuart
 
         self.anim = QPropertyAnimation(self, b"notch_size")
         self.anim.setDuration(duration)
-        self.anim.setStartValue(QSize(self.width(), self.height()))
+        self.anim.setStartValue(QSize(self._current_size))
         self.anim.setEndValue(QSize(target_w, target_h))
         self.anim.setEasingCurve(easing)
 
         def on_anim_finished():
-            if hasattr(self, "wave_timer") and not self.wave_timer.isActive():
-                self.wave_timer.start(35)
             if self.current_state == self.STATE_COLLAPSED:
                 self.expanded_view.hide()
                 self.collapsed_view.show()
+                self._set_pill_mask(self.COLLAPSED_W, self.COLLAPSED_H)
             else:
                 self.collapsed_view.hide()
                 self.expanded_view.show()
+                self._set_pill_mask(self._current_size.width(), self._current_size.height())
 
         self.anim.finished.connect(on_anim_finished)
         self.anim.start()
@@ -1870,13 +2622,13 @@ class AppleDynamicNotch(QWidget):
     def expand_to_notch(self):
         if self.collapse_timer.isActive():
             self.collapse_timer.stop()
+        target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode == 3 else self.EXPANDED_H
         if self.active_island_mode == 3:
             vol = self.audio.get_volume()
             if not self.c_vol_slider.isSliderDown():
                 self.c_vol_slider.blockSignals(True)
                 self.c_vol_slider.setValue(vol)
                 self.c_vol_slider.blockSignals(False)
-            self.c_vol_label.setText(f"{vol}%")
             self.m_vol_hud.set_volume(vol)
 
             b_val = self.display.get_brightness()
@@ -1885,9 +2637,9 @@ class AppleDynamicNotch(QWidget):
                     self.c_bright_slider.blockSignals(True)
                     self.c_bright_slider.setValue(b_val)
                     self.c_bright_slider.blockSignals(False)
-                self.c_bright_label.setText(f"{b_val}%")
+            self.network.refresh_async()
         self.transition_to(
-            self.EXPANDED_W, self.EXPANDED_H, self.EXPANDED_RADIUS,
+            self.EXPANDED_W, target_h, self.EXPANDED_RADIUS,
             self.STATE_EXPANDED, 1
         )
 
@@ -1926,9 +2678,12 @@ class AppleDynamicNotch(QWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        # Only collapse if the cursor has ACTUALLY left the window boundary
+        # Only collapse if the cursor has ACTUALLY left the active pill boundary
         cursor_pos = self.mapFromGlobal(QCursor.pos())
-        if self.rect().contains(cursor_pos):
+        pw = self._current_size.width()
+        ph = self._current_size.height()
+        px = (self.width() - pw) // 2
+        if QRect(px - 2, 0, pw + 4, ph + 4).contains(cursor_pos):
             super().leaveEvent(event)
             return
 
@@ -2004,35 +2759,76 @@ class AppleDynamicNotch(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        w = float(self.width())
-        h = float(self.height())
+        pw = float(self._current_size.width())
+        ph = float(self._current_size.height())
+        px = (float(self.width()) - pw) / 2.0
         radius = float(self._current_radius)
-        rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+        rect = QRectF(px + 0.5, 0.5, pw - 1.0, ph - 1.0)
 
-        # 1. Main True Black body + subtle dark glass bezel (perimeter)
-        painter.setPen(QPen(QColor(255, 255, 255, 18), 1.0))
-        painter.setBrush(QBrush(QColor(0, 0, 0, 255)))
+        # 1. Translucent Frosted Liquid Glass Obsidian Body centered on fixed static canvas
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(rect, radius, radius)
+
+        painter.save()
+        painter.setClipPath(clip_path)
+
+        glass_bg = QLinearGradient(px, 0, px, ph)
+        glass_bg.setColorAt(0.0, QColor(26, 40, 68, 222))
+        glass_bg.setColorAt(0.55, QColor(16, 26, 48, 230))
+        glass_bg.setColorAt(1.0, QColor(10, 16, 30, 238))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(glass_bg))
         painter.drawRoundedRect(rect, radius, radius)
 
-        # 2. Dynamic pure white border light gradient (converging left->mid & right->mid)
-        grad = self.get_border_light_gradient(w)
+        # Bright Liquid Glass top specular reflection sheen
+        sheen_h = min(28.0, ph * 0.48)
+        sheen = QLinearGradient(px, 0, px, sheen_h)
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 72))
+        sheen.setColorAt(0.45, QColor(125, 211, 252, 28))
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.fillRect(QRectF(px, 0, pw, sheen_h), sheen)
 
-        # 3. Bottom contour path ("only at down only")
-        rect_bl = QRectF(0.5, h - 2 * radius + 0.5, 2 * radius - 1.0, 2 * radius - 1.0)
-        rect_br = QRectF(w - 2 * radius + 0.5, h - 2 * radius + 0.5, 2 * radius - 1.0, 2 * radius - 1.0)
+        # Brighter medium-paced circular liquid song-change ripple sweeping top-left -> down-right
+        if self._song_wave_active:
+            raw_p = min(1.0, max(0.0, (time.time() - self._song_wave_start) / self._song_wave_duration))
+            ease_p = 0.5 - 0.5 * math.cos(raw_p * math.pi)
+            fade = math.sin(raw_p * math.pi) ** 0.75
+            origin = QPointF(px + 24.0, 18.0)
+            max_r = math.hypot(pw, ph) + 52.0
+            cur_r = max(10.0, max_r * ease_p)
 
-        path = QPainterPath()
-        path.arcMoveTo(rect_bl, 205)
-        path.arcTo(rect_bl, 205, 65)
-        path.lineTo(w - radius, h - 0.5)
-        path.arcTo(rect_br, 270, 65)
+            w_grad = QRadialGradient(origin, cur_r)
+            inner_pos = max(0.0, 1.0 - (88.0 / cur_r))
+            mid_pos = max(0.0, 1.0 - (38.0 / cur_r))
+            w_grad.setColorAt(0.0, QColor(34, 211, 238, 0))
+            w_grad.setColorAt(inner_pos, QColor(56, 189, 248, int(48 * fade)))
+            w_grad.setColorAt(mid_pos, QColor(224, 242, 254, int(195 * fade)))
+            w_grad.setColorAt(0.95, QColor(217, 70, 239, int(135 * fade)))
+            w_grad.setColorAt(1.0, QColor(217, 70, 239, 0))
+            painter.setBrush(QBrush(w_grad))
+            painter.drawEllipse(origin, cur_r, cur_r)
 
-        # 4. Ethereal outer glow & sharp white inner stroke strictly along bottom
-        glow_width = 2.2 if self.current_state == self.STATE_EXPANDED else 2.0
-        painter.strokePath(path, QPen(grad, glow_width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.restore()
 
-        core_width = 1.2 if self.current_state == self.STATE_EXPANDED else 1.1
-        painter.strokePath(path, QPen(grad, core_width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        # Bright luminous blue-cyan-white full-pill perimeter halo
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(56, 189, 248, 125), 3.4))
+        painter.drawRoundedRect(rect, radius, radius)
+
+        painter.setPen(QPen(QColor(125, 211, 252, 220), 2.0))
+        painter.drawRoundedRect(rect, radius, radius)
+
+        painter.setPen(QPen(QColor(255, 255, 255, 255), 1.15))
+        painter.drawRoundedRect(rect, radius, radius)
+
+        if self.current_state == self.STATE_COLLAPSED:
+            # Bottom center white subtle indicator highlight
+            hl_grad = QLinearGradient(px + pw * 0.38, 0, px + pw * 0.62, 0)
+            hl_grad.setColorAt(0.0, QColor(255, 255, 255, 0))
+            hl_grad.setColorAt(0.5, QColor(255, 255, 255, 255))
+            hl_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.setPen(QPen(hl_grad, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(QPointF(px + pw * 0.42, ph - 0.8), QPointF(px + pw * 0.58, ph - 0.8))
 
 
 class WindowsNotchAIApp:
@@ -2096,6 +2892,10 @@ class WindowsNotchAIApp:
             self.notch.audio.cleanup()
         if hasattr(self.notch, "display") and hasattr(self.notch.display, "cleanup"):
             self.notch.display.cleanup()
+        if hasattr(self.notch, "network") and hasattr(self.notch.network, "cleanup"):
+            self.notch.network.cleanup()
+        if hasattr(self.notch, "media_worker") and hasattr(self.notch.media_worker, "stop"):
+            self.notch.media_worker.stop()
         self.tray.hide()
         self.app.quit()
 
