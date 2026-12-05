@@ -9,6 +9,7 @@ DEFAULT_SETTINGS = {
     "theme": "dark",
     "hotkey": "ctrl+space",
     "start_with_windows": "0",
+    "auto_update_check": "1",
     "clipboard_enabled": "1",
     "clipboard_paused": "0",
     "max_clipboard_items": "50",

@@ -42,6 +42,12 @@ from network_service import NetworkController
 from clipboard_service import ClipboardService
 from hotkey_service import HotkeyService
 import startup_service as startup_service
+from updater_service import (
+    APP_VERSION,
+    UpdateCheckerWorker,
+    UpdateDownloadWorker,
+    launch_self_replace_and_restart,
+)
 
 # Power status reader
 class SystemPower:
@@ -702,10 +708,22 @@ class AppleIconButton(QPushButton):
         self.glow_ring = glow_ring
         self.hovered = False
         self.pressed = False
+        self.active = False
+        self.has_badge = False
 
     def set_icon_type(self, icon_type):
         if self.icon_type != icon_type:
             self.icon_type = icon_type
+            self.update()
+
+    def set_active(self, active):
+        if self.active != bool(active):
+            self.active = bool(active)
+            self.update()
+
+    def set_badge(self, has_badge):
+        if self.has_badge != bool(has_badge):
+            self.has_badge = bool(has_badge)
             self.update()
 
     def enterEvent(self, e):
@@ -736,12 +754,14 @@ class AppleIconButton(QPushButton):
         cx, cy = rect.center().x(), rect.center().y()
 
         bg = self.bg_color
-        if self.pressed:
+        if self.active:
+            bg = QColor(14, 116, 214)
+        elif self.pressed:
             bg = bg.darker(115)
         elif self.hovered:
             bg = bg.lighter(125)
 
-        p.setPen(Qt.PenStyle.NoPen)
+        p.setPen(QPen(QColor(125, 211, 252, 230), 1.1) if self.active else Qt.PenStyle.NoPen)
         p.setBrush(QBrush(bg))
         if self.glow_ring:
             r_in = QRectF(1.8, 1.8, self.width() - 3.6, self.height() - 3.6)
@@ -757,9 +777,9 @@ class AppleIconButton(QPushButton):
             p.setPen(QPen(QColor(224, 242, 254, 255), 1.5))
             p.drawEllipse(r_in)
         else:
-            p.drawEllipse(rect)
+            p.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5) if self.active else rect)
 
-        fg = self.fg_color
+        fg = QColor(255, 255, 255) if self.active else self.fg_color
         if self.hovered and fg == QColor(228, 228, 231):
             fg = QColor(255, 255, 255)
 
@@ -835,6 +855,27 @@ class AppleIconButton(QPushButton):
             p.drawRoundedRect(QRectF(cx - 4.0, cy - 4.5, 6.0, 6.0), 1.0, 1.0)
             p.setBrush(QBrush(bg))
             p.drawRoundedRect(QRectF(cx - 2.0, cy - 2.5, 6.0, 6.0), 1.0, 1.0)
+
+        elif self.icon_type == 'settings':
+            p.setPen(QPen(fg, 1.45, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for k in range(8):
+                ang = k * (math.pi / 4.0)
+                p.drawLine(
+                    QPointF(cx + math.cos(ang) * 3.1, cy + math.sin(ang) * 3.1),
+                    QPointF(cx + math.cos(ang) * 4.9, cy + math.sin(ang) * 4.9),
+                )
+            p.setPen(QPen(fg, 1.55))
+            p.setBrush(QBrush(bg))
+            p.drawEllipse(QPointF(cx, cy), 3.1, 3.1)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(fg))
+            p.drawEllipse(QPointF(cx, cy), 1.2, 1.2)
+
+        if self.has_badge:
+            p.setPen(QPen(QColor(15, 23, 42), 0.9))
+            p.setBrush(QBrush(QColor(34, 211, 238)))
+            p.drawEllipse(QPointF(self.width() - 3.2, 3.2), 2.5, 2.5)
 
 
 class ApplePinButton(QPushButton):
@@ -1851,6 +1892,8 @@ class AppleControlToggleTile(QWidget):
 # MAIN APPLE DYNAMIC NOTCH
 # ==========================================
 class AppleDynamicNotch(QWidget):
+    restart_requested = pyqtSignal()
+
     def __init__(self):
         super().__init__()
 
@@ -1876,7 +1919,11 @@ class AppleDynamicNotch(QWidget):
         self._current_radius = self.COLLAPSED_RADIUS
         self._current_size = QSize(self.COLLAPSED_W, self.COLLAPSED_H)
 
-        self.active_island_mode = 0  # 0=Music, 1=Clipboard, 2=Quick Controls
+        self.active_island_mode = 0  # 0=Music, 1=Clipboard, 2=Quick Controls, 3=Settings
+        self._last_main_mode = 0
+        self._latest_update_info = None
+        self._update_checker = None
+        self._update_downloader = None
         self.is_pinned = False
         self.last_ac_status = None
         self.has_active_media = False
@@ -1949,6 +1996,8 @@ class AppleDynamicNotch(QWidget):
         # Initial data sync
         self.update_system_stats(initial=True)
         self.poll_media_session()
+        if db.get_setting("auto_update_check", "1") == "1":
+            QTimer.singleShot(3500, lambda: self.check_for_updates(silent=True))
 
     # --- Geometry Property for Continuous Centering Animation ---
     def get_notch_size(self):
@@ -2094,10 +2143,10 @@ class AppleDynamicNotch(QWidget):
 
         # Top Mini Toolbar: Apple-style mode chips & controls
         top_bar = QHBoxLayout()
-        top_bar.setSpacing(5)
+        top_bar.setSpacing(4)
 
         self.mode_chips = []
-        chips_meta = [("music", "Music", 76, 0), ("clips", "Clips", 68, 1), ("controls", "Controls", 86, 2)]
+        chips_meta = [("music", "Music", 74, 0), ("clips", "Clips", 66, 1), ("controls", "Controls", 84, 2)]
         for icon_type, label, width_px, idx in chips_meta:
             btn = AppleChipButton(icon_type, label)
             btn.setFixedWidth(width_px)
@@ -2109,9 +2158,17 @@ class AppleDynamicNotch(QWidget):
 
         top_bar.addWidget(ApplePillDivider(13))
 
-        # Living Face Companion in Expanded View
+        # Living Face Companion in Expanded View (smile)
         self.exp_face_widget = AppleFaceCompanionWidget(size=22, show_ring=True)
         top_bar.addWidget(self.exp_face_widget)
+
+        top_bar.addStretch()
+
+        # Vector Settings Gear Icon between Smile & Battery %
+        self.settings_btn = AppleIconButton("settings", size=18, bg_color=QColor(24, 30, 48), fg_color=QColor(212, 212, 216))
+        self.settings_btn.setToolTip("Settings & Auto-Update")
+        self.settings_btn.clicked.connect(self.toggle_settings_mode)
+        top_bar.addWidget(self.settings_btn)
 
         top_bar.addStretch()
 
@@ -2139,17 +2196,29 @@ class AppleDynamicNotch(QWidget):
         self.setup_music_island()
         self.setup_clipboard_island()
         self.setup_controls_island()
+        self.setup_settings_island()
 
         self.switch_island_mode(0)
 
+    def toggle_settings_mode(self):
+        if self.active_island_mode == 3:
+            self.switch_island_mode(getattr(self, "_last_main_mode", 0))
+        else:
+            self.switch_island_mode(3)
+
     def switch_island_mode(self, mode_idx):
+        if mode_idx != 3:
+            self._last_main_mode = mode_idx
         self.active_island_mode = mode_idx
         self.island_stack.setCurrentIndex(mode_idx)
         for idx, chip in enumerate(self.mode_chips):
             chip.set_active(idx == mode_idx)
+        if hasattr(self, "settings_btn"):
+            self.settings_btn.set_active(mode_idx == 3)
 
-        target_h = self.EXPANDED_CONTROLS_H if mode_idx == 2 else self.EXPANDED_H
-        self.island_stack.setFixedHeight(108 if mode_idx == 2 else 50)
+        is_tall = mode_idx in (2, 3)
+        target_h = self.EXPANDED_CONTROLS_H if is_tall else self.EXPANDED_H
+        self.island_stack.setFixedHeight(108 if is_tall else 50)
         self.expanded_view.setFixedSize(self.EXPANDED_W, target_h)
         if self.current_state == self.STATE_EXPANDED and self._current_size.height() != target_h:
             self.transition_to(
@@ -2173,6 +2242,8 @@ class AppleDynamicNotch(QWidget):
                     self.c_bright_slider.blockSignals(False)
 
             self.network.refresh_async()
+        elif mode_idx == 3 and hasattr(self, "s_startup_btn"):
+            self._refresh_settings_labels()
 
     # ==========================================
     # ISLAND MODE 0: APPLE MUSIC DYNAMIC ISLAND
@@ -2397,6 +2468,234 @@ class AppleDynamicNotch(QWidget):
 
         layout.addLayout(sliders_row)
         self.island_stack.addWidget(page)
+
+    # ==========================================
+    # ISLAND MODE 3: SETTINGS & AUTO-UPDATER
+    # ==========================================
+    def setup_settings_island(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 2, 4, 2)
+        layout.setSpacing(8)
+
+        # Card 1: Software Update Card (GitHub version check + 1-click self-update)
+        upd_card = QFrame()
+        upd_card.setFixedHeight(54)
+        upd_card.setStyleSheet("""
+            QFrame {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(28, 48, 84, 195), stop:1 rgba(14, 24, 46, 215));
+                border: 1px solid rgba(56, 189, 248, 125);
+                border-radius: 16px;
+            }
+        """)
+        upd_layout = QHBoxLayout(upd_card)
+        upd_layout.setContentsMargins(12, 6, 10, 6)
+        upd_layout.setSpacing(10)
+
+        upd_info = QVBoxLayout()
+        upd_info.setSpacing(1)
+        self.s_ver_lbl = QLabel(f"DynamicNotch  v{APP_VERSION}")
+        self.s_ver_lbl.setStyleSheet(
+            "background: transparent; border: none; color: #FFFFFF; "
+            "font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; font-size: 12px; font-weight: 700;"
+        )
+        self.s_status_lbl = QLabel("GitHub Auto-Update ready")
+        self.s_status_lbl.setStyleSheet(
+            "background: transparent; border: none; color: #BAE6FD; "
+            "font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10px; font-weight: 600;"
+        )
+        upd_info.addWidget(self.s_ver_lbl)
+        upd_info.addWidget(self.s_status_lbl)
+        upd_layout.addLayout(upd_info, stretch=1)
+
+        self.s_update_btn = QPushButton("Check Update")
+        self.s_update_btn.setFixedHeight(30)
+        self.s_update_btn.setMinimumWidth(112)
+        self.s_update_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.s_update_btn.clicked.connect(self.on_update_action_clicked)
+        self._style_update_btn(highlight=False)
+        upd_layout.addWidget(self.s_update_btn)
+
+        layout.addWidget(upd_card)
+
+        # Row 2: Quick Settings Pills (Auto-Update, Launch on Startup, Clear Clips)
+        prefs_row = QHBoxLayout()
+        prefs_row.setSpacing(6)
+
+        pill_ss = """
+            QPushButton {
+                background: rgba(24, 38, 66, 200); color: #E2E8F0;
+                border: 1px solid rgba(56, 189, 248, 95); border-radius: 14px;
+                font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10.5px; font-weight: 700;
+                padding: 0 10px;
+            }
+            QPushButton:hover { background: rgba(38, 64, 110, 225); color: #FFFFFF; border: 1px solid rgba(186, 230, 253, 185); }
+        """
+
+        self.s_auto_upd_btn = QPushButton()
+        self.s_auto_upd_btn.setFixedHeight(34)
+        self.s_auto_upd_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.s_auto_upd_btn.setStyleSheet(pill_ss)
+        self.s_auto_upd_btn.clicked.connect(self.on_toggle_auto_update)
+        prefs_row.addWidget(self.s_auto_upd_btn, stretch=1)
+
+        self.s_startup_btn = QPushButton()
+        self.s_startup_btn.setFixedHeight(34)
+        self.s_startup_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.s_startup_btn.clicked.connect(self.on_toggle_startup)
+        prefs_row.addWidget(self.s_startup_btn, stretch=1)
+
+        self.s_clear_clips_btn = QPushButton("Clear Clips")
+        self.s_clear_clips_btn.setFixedHeight(34)
+        self.s_clear_clips_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.s_clear_clips_btn.setStyleSheet(pill_ss)
+        self.s_clear_clips_btn.clicked.connect(self.on_clear_clips_clicked)
+        prefs_row.addWidget(self.s_clear_clips_btn, stretch=1)
+
+        layout.addLayout(prefs_row)
+        self.island_stack.addWidget(page)
+        self._refresh_settings_labels()
+
+    def _style_settings_pill(self, btn, active):
+        if active:
+            btn.setStyleSheet("""
+                QPushButton {
+                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(37, 99, 235, 220), stop:1 rgba(14, 165, 233, 220));
+                    color: #FFFFFF; border: 1px solid rgba(186, 230, 253, 210); border-radius: 14px;
+                    font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10.5px; font-weight: 700;
+                    padding: 0 10px;
+                }
+                QPushButton:hover { background: rgba(56, 189, 248, 240); }
+            """)
+        else:
+            btn.setStyleSheet("""
+                QPushButton {
+                    background: rgba(24, 38, 66, 200); color: #CBD5E1;
+                    border: 1px solid rgba(56, 189, 248, 85); border-radius: 14px;
+                    font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10.5px; font-weight: 700;
+                    padding: 0 10px;
+                }
+                QPushButton:hover { background: rgba(38, 64, 110, 225); color: #FFFFFF; border: 1px solid rgba(186, 230, 253, 185); }
+            """)
+
+    def _style_update_btn(self, highlight=False):
+        if highlight:
+            self.s_update_btn.setStyleSheet("""
+                QPushButton {
+                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563EB, stop:0.55 #0EA5E9, stop:1 #22D3EE);
+                    color: #FFFFFF; border: 1px solid #BAE6FD; border-radius: 14px;
+                    font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; font-size: 11px; font-weight: 700;
+                    padding: 0 12px;
+                }
+                QPushButton:hover { border: 1.5px solid #FFFFFF; }
+            """)
+        else:
+            self.s_update_btn.setStyleSheet("""
+                QPushButton {
+                    background: rgba(30, 58, 138, 175); color: #F0F9FF;
+                    border: 1px solid rgba(125, 211, 252, 165); border-radius: 14px;
+                    font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; font-size: 11px; font-weight: 700;
+                    padding: 0 12px;
+                }
+                QPushButton:hover { background: rgba(37, 99, 235, 210); border: 1px solid #BAE6FD; }
+            """)
+
+    def _refresh_settings_labels(self):
+        auto_on = db.get_setting("auto_update_check", "1") == "1"
+        self.s_auto_upd_btn.setText(f"Auto-Update: {'On' if auto_on else 'Off'}")
+        self._style_settings_pill(self.s_auto_upd_btn, auto_on)
+
+        startup_on = startup_service.is_startup_enabled()
+        self.s_startup_btn.setText(f"Startup: {'On' if startup_on else 'Off'}")
+        self._style_settings_pill(self.s_startup_btn, startup_on)
+
+    def on_toggle_auto_update(self):
+        cur = db.get_setting("auto_update_check", "1") == "1"
+        db.set_setting("auto_update_check", "0" if cur else "1")
+        self._refresh_settings_labels()
+
+    def on_toggle_startup(self):
+        cur = startup_service.is_startup_enabled()
+        if startup_service.set_startup_enabled(not cur):
+            db.set_setting("start_with_windows", "1" if not cur else "0")
+        self._refresh_settings_labels()
+
+    def on_clear_clips_clicked(self):
+        db.clear_clipboard_history()
+        self.update_clipboard_island_view()
+        self.s_clear_clips_btn.setText("Cleared!")
+        QTimer.singleShot(1100, lambda: self.s_clear_clips_btn.setText("Clear Clips"))
+
+    def on_update_action_clicked(self):
+        if self._update_downloader and self._update_downloader.isRunning():
+            return
+        if self._latest_update_info:
+            self.start_update_download()
+        else:
+            self.check_for_updates(silent=False)
+
+    def check_for_updates(self, silent=False):
+        if self._update_checker and self._update_checker.isRunning():
+            return
+        if not silent:
+            self.s_status_lbl.setText("Checking GitHub for updates...")
+            self.s_update_btn.setEnabled(False)
+        self._update_checker = UpdateCheckerWorker()
+        self._update_checker.check_finished.connect(
+            lambda has_upd, ver, url, sha, notes, err: self._on_update_checked(has_upd, ver, url, sha, notes, err, silent)
+        )
+        self._update_checker.start()
+
+    def _on_update_checked(self, has_update, latest_ver, dl_url, sha256, notes, error_msg, silent):
+        self.s_update_btn.setEnabled(True)
+        if error_msg:
+            if not silent:
+                self.s_status_lbl.setText("Offline or unreachable • Try again")
+            return
+
+        if has_update:
+            self._latest_update_info = {
+                "version": latest_ver,
+                "url": dl_url,
+                "sha256": sha256,
+                "notes": notes,
+            }
+            self.settings_btn.set_badge(True)
+            self.s_status_lbl.setText(f"New version v{latest_ver} ready on GitHub!")
+            self.s_update_btn.setText(f"Update v{latest_ver}")
+            self._style_update_btn(highlight=True)
+        else:
+            self._latest_update_info = None
+            self.settings_btn.set_badge(False)
+            self.s_status_lbl.setText(f"You're up to date (v{APP_VERSION})")
+            self.s_update_btn.setText("Check Update")
+            self._style_update_btn(highlight=False)
+
+    def start_update_download(self):
+        if not self._latest_update_info:
+            return
+        info = self._latest_update_info
+        self.s_update_btn.setEnabled(False)
+        self.s_update_btn.setText("Downloading...")
+        self.s_status_lbl.setText(f"Downloading v{info['version']} (0%)...")
+        self._update_downloader = UpdateDownloadWorker(info["url"], info.get("sha256", ""))
+        self._update_downloader.progress_changed.connect(
+            lambda pct, v=info["version"]: self.s_status_lbl.setText(f"Downloading v{v} ({pct}%)...")
+        )
+        self._update_downloader.download_finished.connect(self._on_update_downloaded)
+        self._update_downloader.start()
+
+    def _on_update_downloaded(self, ok, staged_result, error_msg):
+        if ok:
+            self.s_status_lbl.setText("Installing update & restarting...")
+            self.s_update_btn.setText("Restarting...")
+            if launch_self_replace_and_restart(staged_result):
+                QTimer.singleShot(150, self.restart_requested.emit)
+                return
+        self.s_update_btn.setEnabled(True)
+        ver = self._latest_update_info["version"] if self._latest_update_info else ""
+        self.s_update_btn.setText(f"Update v{ver}" if ver else "Retry Update")
+        self.s_status_lbl.setText(f"Update failed: {error_msg[:36]}" if error_msg else "Update failed")
 
     def on_volume_changed(self, val):
         self.m_vol_hud.set_volume(val)
@@ -2650,7 +2949,7 @@ class AppleDynamicNotch(QWidget):
     def expand_to_notch(self):
         if self.collapse_timer.isActive():
             self.collapse_timer.stop()
-        target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode == 2 else self.EXPANDED_H
+        target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (2, 3) else self.EXPANDED_H
         if self.active_island_mode == 2:
             vol = self.audio.get_volume()
             if not self.c_vol_slider.isSliderDown():
@@ -2866,6 +3165,7 @@ class DynamicNotchApp:
         self.app.setWindowIcon(self.app_icon)
 
         self.notch = AppleDynamicNotch()
+        self.notch.restart_requested.connect(self.quit_app)
         self.notch.show()
 
         self.setup_tray()
@@ -2891,6 +3191,14 @@ class DynamicNotchApp:
         controls_action = QAction("Controls", self.app)
         controls_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(2)))
         menu.addAction(controls_action)
+
+        settings_action = QAction("Settings & Updates", self.app)
+        settings_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(3)))
+        menu.addAction(settings_action)
+
+        check_upd_action = QAction("Check for Updates", self.app)
+        check_upd_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(3), self.notch.check_for_updates(silent=False)))
+        menu.addAction(check_upd_action)
 
         menu.addSeparator()
 
@@ -2919,6 +3227,10 @@ class DynamicNotchApp:
             self.notch.network.cleanup()
         if hasattr(self.notch, "media_worker") and hasattr(self.notch.media_worker, "stop"):
             self.notch.media_worker.stop()
+        if getattr(self.notch, "_update_checker", None) and self.notch._update_checker.isRunning():
+            self.notch._update_checker.wait(1000)
+        if getattr(self.notch, "_update_downloader", None) and self.notch._update_downloader.isRunning():
+            self.notch._update_downloader.wait(1000)
         self.tray.hide()
         self.app.quit()
 
