@@ -1,4 +1,5 @@
 import sys
+import time
 import ctypes
 import os
 import threading
@@ -162,6 +163,8 @@ class MediaInfoWorker(QThread):
         self._running = True
         self._wake = threading.Event()
         self._proc = None
+        self._seek_lock = threading.Lock()
+        self._pending_seek = None
         script_dir = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
         self.helper_script = os.path.join(script_dir, "media_helper.ps1")
         if not os.path.exists(self.helper_script):
@@ -172,6 +175,27 @@ class MediaInfoWorker(QThread):
 
     def request_poll(self):
         self._wake.set()
+
+    def seek_to(self, pos_sec):
+        with self._seek_lock:
+            self._pending_seek = max(0, int(round(pos_sec)))
+        self._wake.set()
+
+    def _perform_seek(self, pos_sec):
+        if self._proc is None or self._proc.poll() is not None:
+            self._proc = self._start_proc()
+        if self._proc is None:
+            return
+        try:
+            self._proc.stdin.write(f"seek {int(pos_sec)}\n")
+            self._proc.stdin.flush()
+            self._proc.stdout.readline()
+        except Exception:
+            try:
+                self._proc.kill()
+            except Exception:
+                pass
+            self._proc = None
 
     def stop(self):
         self._running = False
@@ -285,6 +309,14 @@ class MediaInfoWorker(QThread):
             return
         self._proc = self._start_proc()
         while self._running:
+            seek_target = None
+            with self._seek_lock:
+                if self._pending_seek is not None:
+                    seek_target = self._pending_seek
+                    self._pending_seek = None
+            if seek_target is not None:
+                self._perform_seek(seek_target)
+                time.sleep(0.12)
             self._poll_once()
             self._wake.wait(timeout=0.8)
             self._wake.clear()

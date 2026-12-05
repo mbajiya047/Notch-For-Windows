@@ -13,6 +13,7 @@ try {
     $asTaskM = $asTaskGeneric.MakeGenericMethod($mType)
     $asTaskP = $asTaskGeneric.MakeGenericMethod($pType)
     $asTaskS = $asTaskGeneric.MakeGenericMethod($sType)
+    $asTaskB = $asTaskGeneric.MakeGenericMethod([System.Boolean])
     $asStreamMethod = [System.IO.WindowsRuntimeStreamExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsStream' -and $_.GetParameters().Count -eq 1 }
 
     $script:cachedMgr = $null
@@ -94,6 +95,39 @@ try {
         }
     }
 
+    function Set-MediaPosition {
+        param([double]$targetSec)
+        try {
+            if ($null -eq $script:cachedMgr) {
+                $op = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()
+                $task = $asTaskM.Invoke($null, @($op))
+                $task.Wait(1200) | Out-Null
+                $script:cachedMgr = $task.Result
+            }
+            if ($null -eq $script:cachedMgr) { return "SEEK_ERR" }
+            $sess = $script:cachedMgr.GetCurrentSession()
+            if ($null -eq $sess) { return "SEEK_ERR" }
+
+            $clampedSec = [Math]::Max(0.0, $targetSec)
+            try {
+                $tl = $sess.GetTimelineProperties()
+                if ($tl -and $tl.EndTime.TotalSeconds -gt 0) {
+                    $clampedSec = [Math]::Min($clampedSec, $tl.EndTime.TotalSeconds)
+                }
+            } catch {}
+
+            $ticks = [long][Math]::Round($clampedSec * 10000000.0)
+            $sOp = $sess.TryChangePlaybackPositionAsync($ticks)
+            $sTask = $asTaskB.Invoke($null, @($sOp))
+            $sTask.Wait(1200) | Out-Null
+            if ($sTask.Result) { return "SEEK_OK" }
+            return "SEEK_FALSE"
+        } catch {
+            $script:cachedMgr = $null
+            return "SEEK_ERR"
+        }
+    }
+
     if ($Action -eq "daemon") {
         [Console]::WriteLine("READY")
         [Console]::Out.Flush()
@@ -102,6 +136,17 @@ try {
             if ($null -eq $line) { break }
             $cmd = $line.Trim()
             if ($cmd -eq "quit" -or $cmd -eq "exit") { break }
+            if ($cmd -like "seek *") {
+                $valStr = $cmd.Substring(5).Trim()
+                $sec = 0.0
+                if ([double]::TryParse($valStr, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$sec)) {
+                    [Console]::WriteLine((Set-MediaPosition $sec))
+                } else {
+                    [Console]::WriteLine("SEEK_ERR")
+                }
+                [Console]::Out.Flush()
+                continue
+            }
             [Console]::WriteLine((Get-MediaLine))
             [Console]::Out.Flush()
         }

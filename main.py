@@ -1184,17 +1184,25 @@ class AppleAlbumArtWidget(QWidget):
 
 class AppleTrackProgressWidget(QWidget):
     """
-    Glowing cyan-to-white track progress bar with white glowing dot knob and elapsed/total time.
+    Interactive glowing cyan-to-white track scrub bar with white glowing knob and elapsed/total time.
+    Supports click-to-seek, smooth dragging forward/backward, and scroll-wheel ±5s scrubbing.
     """
+    seekRequested = pyqtSignal(int)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedHeight(16)
         self.pos_sec = 0
         self.dur_sec = 0
+        self._dragging = False
+        self._hovered = False
+        self.setMouseTracking(True)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
 
     def set_timeline(self, pos_sec, dur_sec):
-        self.pos_sec = max(0, int(pos_sec))
         self.dur_sec = max(0, int(dur_sec))
+        if not self._dragging:
+            self.pos_sec = max(0, int(pos_sec))
         self.update()
 
     @staticmethod
@@ -1202,26 +1210,88 @@ class AppleTrackProgressWidget(QWidget):
         m, s = divmod(max(0, int(sec)), 60)
         return f"{m}:{s:02d}"
 
+    def _layout_metrics(self):
+        w = float(self.width())
+        font = QFont("Segoe UI Variable Text", 8, QFont.Weight.DemiBold)
+        fm = QFontMetricsF(font)
+        time_str = f"{self._fmt(self.pos_sec)} / {self._fmt(self.dur_sec)}" if self.dur_sec > 0 else "--:-- / --:--"
+        max_str = f"{self._fmt(self.dur_sec)} / {self._fmt(self.dur_sec)}" if self.dur_sec > 0 else "--:-- / --:--"
+        tw = max(fm.horizontalAdvance(time_str), fm.horizontalAdvance(max_str)) + 4.0
+        bar_x = 7.0
+        bar_w = max(24.0, w - tw - 15.0)
+        return w, bar_x, bar_w, tw, time_str, font
+
+    def _pos_from_x(self, x):
+        if self.dur_sec <= 0:
+            return 0
+        _, bar_x, bar_w, _, _, _ = self._layout_metrics()
+        ratio = max(0.0, min(1.0, (float(x) - bar_x) / bar_w))
+        return int(round(ratio * self.dur_sec))
+
+    def enterEvent(self, e):
+        self._hovered = True
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.dur_sec > 0:
+            self._dragging = True
+            self.pos_sec = self._pos_from_x(e.position().x())
+            self.update()
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._dragging and self.dur_sec > 0:
+            self.pos_sec = self._pos_from_x(e.position().x())
+            self.update()
+            e.accept()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._dragging and e.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            if self.dur_sec > 0:
+                self.pos_sec = self._pos_from_x(e.position().x())
+                self.update()
+                self.seekRequested.emit(self.pos_sec)
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+    def wheelEvent(self, e):
+        if self.dur_sec > 0:
+            delta = 5 if e.angleDelta().y() > 0 else -5
+            self.pos_sec = max(0, min(self.dur_sec, self.pos_sec + delta))
+            self.update()
+            self.seekRequested.emit(self.pos_sec)
+            e.accept()
+            return
+        super().wheelEvent(e)
+
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        w = float(self.width())
         h = float(self.height())
         cy = h / 2.0
 
-        time_str = f"{self._fmt(self.pos_sec)} / {self._fmt(self.dur_sec)}" if self.dur_sec > 0 else "--:-- / --:--"
-        font = QFont("Segoe UI Variable Text", 8, QFont.Weight.DemiBold)
-        fm = QFontMetricsF(font)
-        tw = fm.horizontalAdvance(time_str) + 4.0
-
-        bar_x = 2.0
-        bar_w = max(24.0, w - tw - 8.0)
+        w, bar_x, bar_w, tw, time_str, font = self._layout_metrics()
+        active_scrub = self._hovered or self._dragging
+        bar_h = 4.2 if active_scrub else 3.0
+        bar_r = bar_h / 2.0
 
         # Track background
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(63, 63, 70, 170))
-        p.drawRoundedRect(QRectF(bar_x, cy - 1.5, bar_w, 3.0), 1.5, 1.5)
+        p.setBrush(QColor(82, 82, 91, 200) if active_scrub else QColor(63, 63, 70, 170))
+        p.drawRoundedRect(QRectF(bar_x, cy - bar_r, bar_w, bar_h), bar_r, bar_r)
 
         ratio = min(1.0, float(self.pos_sec) / float(self.dur_sec)) if self.dur_sec > 0 else 0.0
         fill_w = bar_w * ratio
@@ -1230,17 +1300,19 @@ class AppleTrackProgressWidget(QWidget):
             grad.setColorAt(0.0, QColor(34, 211, 238))
             grad.setColorAt(1.0, QColor(186, 230, 253))
             p.setBrush(QBrush(grad))
-            p.drawRoundedRect(QRectF(bar_x, cy - 1.5, fill_w, 3.0), 1.5, 1.5)
+            p.drawRoundedRect(QRectF(bar_x, cy - bar_r, fill_w, bar_h), bar_r, bar_r)
 
-        # Glowing white dot knob
+        # Glowing white dot knob (scales smoothly on hover/drag)
         kx = bar_x + fill_w
-        p.setBrush(QColor(56, 189, 248, 185))
-        p.drawEllipse(QPointF(kx, cy), 5.2, 5.2)
+        outer_r = 6.8 if active_scrub else 5.2
+        inner_r = 3.8 if active_scrub else 2.9
+        p.setBrush(QColor(56, 189, 248, 215 if active_scrub else 185))
+        p.drawEllipse(QPointF(kx, cy), outer_r, outer_r)
         p.setBrush(QColor(255, 255, 255))
-        p.drawEllipse(QPointF(kx, cy), 2.9, 2.9)
+        p.drawEllipse(QPointF(kx, cy), inner_r, inner_r)
 
         # Timestamp readout
-        p.setPen(QColor(212, 212, 216))
+        p.setPen(QColor(244, 244, 245) if active_scrub else QColor(212, 212, 216))
         p.setFont(font)
         p.drawText(QRectF(w - tw, 0, tw, h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, time_str)
 
@@ -2047,6 +2119,7 @@ class AppleDynamicNotch(QWidget):
         bottom_row.addWidget(self.m_wave_widget)
 
         self.m_progress_widget = AppleTrackProgressWidget()
+        self.m_progress_widget.seekRequested.connect(self.on_track_seek_requested)
         bottom_row.addWidget(self.m_progress_widget, stretch=1)
         info.addLayout(bottom_row)
         layout.addLayout(info, stretch=1)
@@ -2089,6 +2162,11 @@ class AppleDynamicNotch(QWidget):
         new_icon = "pause" if self.play_btn.icon_type == "play" else "play"
         self.play_btn.set_icon_type(new_icon)
         QTimer.singleShot(250, self.poll_media_session)
+
+    def on_track_seek_requested(self, target_sec):
+        self._track_pos_sec = max(0, int(target_sec))
+        self._seek_hold_until = time.time() + 1.1
+        self.media_worker.seek_to(self._track_pos_sec)
 
     # ==========================================
     # ISLAND MODE 1: CLIPBOARD ISLAND
@@ -2286,15 +2364,21 @@ class AppleDynamicNotch(QWidget):
     def on_media_info_updated(self, title, artist, has_session, status="None", art_path="", pos_sec=0, dur_sec=0):
         self.has_active_media = has_session
         self.media_status = status  # 'Playing', 'Paused', 'Stopped', 'None'
-        self._track_pos_sec = pos_sec
         self._track_dur_sec = dur_sec
+        dragging = getattr(self.m_progress_widget, "_dragging", False)
+        seek_holding = time.time() < getattr(self, "_seek_hold_until", 0.0)
+        if not dragging and not seek_holding:
+            self._track_pos_sec = pos_sec
 
         if has_session:
             song_changed = bool(self._last_song_title and title != self._last_song_title)
             self._last_song_title = title
             self.m_title.setText(title[:32])
             self.m_artist.setText(artist[:36])
-            self.m_progress_widget.set_timeline(pos_sec, dur_sec)
+            if not dragging and not seek_holding:
+                self.m_progress_widget.set_timeline(pos_sec, dur_sec)
+            else:
+                self.m_progress_widget.dur_sec = max(0, int(dur_sec))
             if status == "Playing":
                 self.play_btn.set_icon_type("pause")
             else:
@@ -2354,7 +2438,11 @@ class AppleDynamicNotch(QWidget):
         self.c_battery_widget.set_status(is_plugged, pct)
         self.exp_battery_widget.set_status(is_plugged, pct)
 
-        if getattr(self, "has_active_media", False) and getattr(self, "media_status", "None") == "Playing":
+        if (
+            getattr(self, "has_active_media", False)
+            and getattr(self, "media_status", "None") == "Playing"
+            and not getattr(self.m_progress_widget, "_dragging", False)
+        ):
             dur = getattr(self, "_track_dur_sec", 0)
             pos = getattr(self, "_track_pos_sec", 0)
             if dur > 0 and pos < dur:
