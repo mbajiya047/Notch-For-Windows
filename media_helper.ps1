@@ -72,22 +72,25 @@ try {
                 } catch {}
             }
 
-            $posSec = 0
-            $durSec = 0
+            $posFloat = 0.0
+            $durFloat = 0.0
             try {
                 $tl = $sess.GetTimelineProperties()
                 if ($tl) {
-                    $durSec = [int][Math]::Max(0, $tl.EndTime.TotalSeconds)
-                    $posSec = [int][Math]::Max(0, $tl.Position.TotalSeconds)
-                    if ($status -eq "Playing" -and $durSec -gt 0 -and $tl.LastUpdatedTime) {
+                    $durFloat = [Math]::Max(0.0, ($tl.EndTime - $tl.StartTime).TotalSeconds)
+                    $posFloat = [Math]::Max(0.0, ($tl.Position - $tl.StartTime).TotalSeconds)
+                    if ($status -eq "Playing" -and $durFloat -gt 0.0 -and $tl.LastUpdatedTime.Year -gt 2000) {
                         $elapsed = ([DateTimeOffset]::UtcNow - $tl.LastUpdatedTime.ToUniversalTime()).TotalSeconds
-                        if ($elapsed -gt 0 -and $elapsed -lt 3600) {
-                            $posSec = [int][Math]::Min($durSec, $posSec + $elapsed)
+                        if ($elapsed -gt 0.0 -and $elapsed -lt 3600.0) {
+                            $posFloat = [Math]::Min($durFloat, $posFloat + $elapsed)
                         }
                     }
                 }
             } catch {}
 
+            $inv = [System.Globalization.CultureInfo]::InvariantCulture
+            $posSec = $posFloat.ToString("0.00", $inv)
+            $durSec = $durFloat.ToString("0.00", $inv)
             return "$title|||$artist|||$status|||$artPath|||$posSec|||$durSec"
         } catch {
             $script:cachedMgr = $null
@@ -109,14 +112,19 @@ try {
             if ($null -eq $sess) { return "SEEK_ERR" }
 
             $clampedSec = [Math]::Max(0.0, $targetSec)
+            $startTicks = 0
             try {
                 $tl = $sess.GetTimelineProperties()
-                if ($tl -and $tl.EndTime.TotalSeconds -gt 0) {
-                    $clampedSec = [Math]::Min($clampedSec, $tl.EndTime.TotalSeconds)
+                if ($tl) {
+                    $startTicks = $tl.StartTime.Ticks
+                    $spanSec = ($tl.EndTime - $tl.StartTime).TotalSeconds
+                    if ($spanSec -gt 0) {
+                        $clampedSec = [Math]::Min($clampedSec, $spanSec)
+                    }
                 }
             } catch {}
 
-            $ticks = [long][Math]::Round($clampedSec * 10000000.0)
+            $ticks = $startTicks + [long][Math]::Round($clampedSec * 10000000.0)
             $sOp = $sess.TryChangePlaybackPositionAsync($ticks)
             $sTask = $asTaskB.Invoke($null, @($sOp))
             $sTask.Wait(1200) | Out-Null

@@ -156,7 +156,7 @@ class AudioController(QObject):
 
 
 class MediaInfoWorker(QThread):
-    media_updated = pyqtSignal(str, str, bool, str, str, int, int)  # title, artist, active, status, art_path, pos_sec, dur_sec
+    media_updated = pyqtSignal(str, str, bool, str, str, float, float)  # title, artist, active, status, art_path, pos_sec, dur_sec
 
     def __init__(self):
         super().__init__()
@@ -202,9 +202,9 @@ class MediaInfoWorker(QThread):
         self._wake.set()
         self.wait(1500)
 
-    def _safe_emit(self, title, artist, active, status="None", art_path="", pos_sec=0, dur_sec=0):
+    def _safe_emit(self, title, artist, active, status="None", art_path="", pos_sec=0.0, dur_sec=0.0):
         try:
-            self.media_updated.emit(title, artist, active, status, art_path, pos_sec, dur_sec)
+            self.media_updated.emit(title, artist, active, status, art_path, float(pos_sec), float(dur_sec))
         except Exception:
             pass
 
@@ -269,10 +269,10 @@ class MediaInfoWorker(QThread):
                 status = parts[2].strip() if len(parts) > 2 else "Playing"
                 art_path = parts[3].strip() if len(parts) > 3 else ""
                 try:
-                    pos_sec = int(parts[4].strip()) if len(parts) > 4 else 0
-                    dur_sec = int(parts[5].strip()) if len(parts) > 5 else 0
+                    pos_sec = float(parts[4].strip()) if len(parts) > 4 else 0.0
+                    dur_sec = float(parts[5].strip()) if len(parts) > 5 else 0.0
                 except Exception:
-                    pos_sec, dur_sec = 0, 0
+                    pos_sec, dur_sec = 0.0, 0.0
 
                 if art_path and os.path.exists(art_path) and os.path.getsize(art_path) > 100:
                     self.last_art_path = art_path
