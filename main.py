@@ -739,6 +739,13 @@ class AppleWaveformWidget(QWidget):
         self.setFixedSize(36 if gradient_mode else 44, 16)
         self.bars = [3.5 if gradient_mode else 2.4] * 10
         self.is_playing = False
+        self._accent_c1 = None
+        self._accent_c2 = None
+
+    def set_accent_colors(self, c1, c2):
+        self._accent_c1 = QColor(c1) if c1 else None
+        self._accent_c2 = QColor(c2) if c2 else None
+        self.update()
 
     def update_audio_sync(self, peak_val, is_media_playing=False):
         """Syncs the 10 dual-burst equalizer bars in real-time with actual audio playback."""
@@ -781,9 +788,17 @@ class AppleWaveformWidget(QWidget):
         if self.gradient_mode:
             grad = QLinearGradient(0, 0, w, 0)
             alpha = 255 if self.is_playing else 215
-            grad.setColorAt(0.0, QColor(34, 211, 238, alpha))   # Bright Neon Cyan
-            grad.setColorAt(0.5, QColor(96, 165, 250, alpha))   # Luminous Electric Blue
-            grad.setColorAt(1.0, QColor(217, 70, 239, alpha))   # Vivid Magenta-Violet
+            if self._accent_c1 is not None and self._accent_c2 is not None:
+                c1 = QColor(self._accent_c1.red(), self._accent_c1.green(), self._accent_c1.blue(), alpha)
+                c2 = QColor(self._accent_c2.red(), self._accent_c2.green(), self._accent_c2.blue(), alpha)
+                cm = _lerp_qcolor(c1, c2, 0.5)
+                grad.setColorAt(0.0, c1)
+                grad.setColorAt(0.5, cm)
+                grad.setColorAt(1.0, c2)
+            else:
+                grad.setColorAt(0.0, QColor(34, 211, 238, alpha))   # Bright Neon Cyan
+                grad.setColorAt(0.5, QColor(96, 165, 250, alpha))   # Luminous Electric Blue
+                grad.setColorAt(1.0, QColor(217, 70, 239, alpha))   # Vivid Magenta-Violet
             painter.setBrush(QBrush(grad))
             bw = 2.0
             gap = 1.5
@@ -848,6 +863,14 @@ class AppleIconButton(QPushButton):
         self.pressed = False
         self.active = False
         self.has_badge = False
+        self.glow_c1 = QColor(56, 189, 248)
+        self.glow_c2 = QColor(30, 64, 175)
+
+    def set_glow_colors(self, c1, c2):
+        if c1 and c2:
+            self.glow_c1 = QColor(c1)
+            self.glow_c2 = QColor(c2)
+            self.update()
 
     def set_icon_type(self, icon_type):
         if self.icon_type != icon_type:
@@ -903,16 +926,18 @@ class AppleIconButton(QPushButton):
         p.setBrush(QBrush(bg))
         if self.glow_ring:
             r_in = QRectF(1.8, 1.8, self.width() - 3.6, self.height() - 3.6)
+            gc1 = self.glow_c1
+            gc2 = self.glow_c2
             glow_bg = QRadialGradient(rect.center(), self.width() * 0.52)
-            glow_bg.setColorAt(0.0, QColor(30, 64, 175, 195))
-            glow_bg.setColorAt(0.75, QColor(14, 30, 68, 220))
-            glow_bg.setColorAt(1.0, QColor(56, 189, 248, 140))
+            glow_bg.setColorAt(0.0, QColor(gc2.red() // 2, gc2.green() // 2, gc2.blue() // 2, 195))
+            glow_bg.setColorAt(0.75, QColor(14, 22, 42, 222))
+            glow_bg.setColorAt(1.0, QColor(gc1.red(), gc1.green(), gc1.blue(), 155))
             p.setBrush(QBrush(glow_bg))
             p.drawEllipse(r_in)
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor(56, 189, 248, 200), 3.2))
+            p.setPen(QPen(QColor(gc1.red(), gc1.green(), gc1.blue(), 205), 3.2))
             p.drawEllipse(r_in)
-            p.setPen(QPen(QColor(224, 242, 254, 255), 1.5))
+            p.setPen(QPen(_lerp_qcolor(gc1, QColor(255, 255, 255), 0.72), 1.5))
             p.drawEllipse(r_in)
         else:
             p.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5) if self.active else rect)
@@ -1196,13 +1221,87 @@ class AppleVectorLabel(QWidget):
         p.drawPath(path)
 
 
+_DEFAULT_GLOW_PRIMARY = QColor(34, 211, 238)
+_DEFAULT_GLOW_SECONDARY = QColor(217, 70, 239)
+
+
+def _lerp_qcolor(c1, c2, t):
+    t = max(0.0, min(1.0, float(t)))
+    return QColor(
+        int(c1.red() + (c2.red() - c1.red()) * t),
+        int(c1.green() + (c2.green() - c1.green()) * t),
+        int(c1.blue() + (c2.blue() - c1.blue()) * t),
+        int(c1.alpha() + (c2.alpha() - c1.alpha()) * t),
+    )
+
+
+def extract_album_palette(pixmap):
+    """Extracts a vibrant two-color ambient glow palette from a QPixmap album cover."""
+    if pixmap is None or pixmap.isNull():
+        return QColor(_DEFAULT_GLOW_PRIMARY), QColor(_DEFAULT_GLOW_SECONDARY)
+
+    img = pixmap.toImage().scaled(
+        16, 16,
+        Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.FastTransformation,
+    )
+    bins = {}  # bin_idx -> [weight_sum, hue_sum, sat_sum, val_sum]
+    n_bins = 18
+    for y in range(img.height()):
+        for x in range(img.width()):
+            col = img.pixelColor(x, y)
+            h, s, v, _ = col.getHsvF()
+            if h < 0.0 or v < 0.14 or s < 0.18:
+                continue
+            w = 0.25 + (s ** 1.35) * v
+            b_idx = int((h % 1.0) * n_bins) % n_bins
+            entry = bins.get(b_idx)
+            if entry is None:
+                bins[b_idx] = [w, h * w, s * w, v * w]
+            else:
+                entry[0] += w
+                entry[1] += h * w
+                entry[2] += s * w
+                entry[3] += v * w
+
+    if not bins:
+        return QColor(125, 211, 252), QColor(224, 242, 254)
+
+    ranked = sorted(bins.items(), key=lambda kv: kv[1][0], reverse=True)
+    b1, st1 = ranked[0]
+    w1 = st1[0]
+    h1 = (st1[1] / w1) % 1.0
+    s1 = max(0.62, min(0.96, (st1[2] / w1) * 1.15))
+    v1 = max(0.88, min(1.0, (st1[3] / w1) * 1.18))
+    c1 = QColor.fromHsvF(h1, s1, v1)
+
+    c2 = None
+    for b2, st2 in ranked[1:]:
+        dist = min(abs(b2 - b1), n_bins - abs(b2 - b1))
+        if dist >= 2 and st2[0] >= w1 * 0.18:
+            w2 = st2[0]
+            h2 = (st2[1] / w2) % 1.0
+            s2 = max(0.58, min(0.96, (st2[2] / w2) * 1.12))
+            v2 = max(0.88, min(1.0, (st2[3] / w2) * 1.18))
+            c2 = QColor.fromHsvF(h2, s2, v2)
+            break
+
+    if c2 is None:
+        c2 = QColor.fromHsvF((h1 + 0.11) % 1.0, max(0.55, s1 * 0.9), 0.96)
+    return c1, c2
+
+
 class AppleAlbumArtWidget(QWidget):
+    palette_changed = pyqtSignal(QColor, QColor)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedSize(40, 40)
         self.pixmap = None
         self.old_pixmap = None
         self.current_path = ""
+        self._rim_color = QColor(255, 255, 255, 48)
+        self._fallback_coral = False
         self._flip_active = False
         self._flip_start = 0.0
         self._flip_duration = 0.42
@@ -1226,9 +1325,10 @@ class AppleAlbumArtWidget(QWidget):
             self._flip_timer.start(16)
         self.update()
 
-    def set_album_art(self, art_source, animate_flip=False):
-        """Sets the album art from a file path or QPixmap. Optionally triggers a right-to-left 3D flip."""
+    def set_album_art(self, art_source, animate_flip=False, fallback_coral=False):
+        """Sets the album art from a file path or QPixmap, extracts its palette, and optionally flips 3D."""
         prev_px = self.pixmap
+        prev_coral = self._fallback_coral
         new_px = None
         new_path = ""
 
@@ -1243,12 +1343,32 @@ class AppleAlbumArtWidget(QWidget):
         elif isinstance(art_source, QPixmap) and not art_source.isNull():
             new_px = art_source
 
+        self._fallback_coral = bool(fallback_coral) and (new_px is None)
         if new_px is None and self.pixmap is None and not animate_flip:
+            if self._fallback_coral != prev_coral:
+                if self._fallback_coral:
+                    c1, c2 = QColor(250, 45, 72), QColor(251, 113, 133)
+                    self._rim_color = QColor(251, 113, 133, 155)
+                else:
+                    c1, c2 = QColor(_DEFAULT_GLOW_PRIMARY), QColor(_DEFAULT_GLOW_SECONDARY)
+                    self._rim_color = QColor(255, 255, 255, 48)
+                self.palette_changed.emit(c1, c2)
             return
 
         changed = (new_path != self.current_path) or ((new_px is None) != (prev_px is None))
         self.pixmap = new_px
         self.current_path = new_path
+
+        if new_px is not None:
+            c1, c2 = extract_album_palette(new_px)
+            self._rim_color = QColor(c1.red(), c1.green(), c1.blue(), 165)
+            self.palette_changed.emit(c1, c2)
+        elif self._fallback_coral:
+            self._rim_color = QColor(251, 113, 133, 155)
+            self.palette_changed.emit(QColor(250, 45, 72), QColor(251, 113, 133))
+        else:
+            self._rim_color = QColor(255, 255, 255, 48)
+            self.palette_changed.emit(QColor(_DEFAULT_GLOW_PRIMARY), QColor(_DEFAULT_GLOW_SECONDARY))
 
         if animate_flip or (changed and (prev_px is not None or new_px is not None)):
             self.trigger_flip(prev_px)
@@ -1273,7 +1393,7 @@ class AppleAlbumArtWidget(QWidget):
             p.drawPixmap(0, 0, scaled, sx, sy, self.width(), self.height())
             p.restore()
 
-            p.setPen(QPen(QColor(255, 255, 255, 48), 1.0))
+            p.setPen(QPen(self._rim_color, 1.15))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 10.0, 10.0)
             return
@@ -1371,8 +1491,16 @@ class AppleTrackProgressWidget(QWidget):
         self._rewind_to_pos = 0.0
         self._rewind_timer = QTimer(self)
         self._rewind_timer.timeout.connect(self._tick_rewind)
+        self._accent_c1 = QColor(34, 211, 238)
+        self._accent_c2 = QColor(186, 230, 253)
         self.setMouseTracking(True)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+
+    def set_accent_colors(self, c1, c2):
+        if c1 and c2:
+            self._accent_c1 = QColor(c1)
+            self._accent_c2 = _lerp_qcolor(QColor(c1), QColor(255, 255, 255), 0.65)
+            self.update()
 
     def _tick_rewind(self):
         raw_t = min(1.0, max(0.0, (time.time() - self._rewind_start_time) / self._rewind_duration))
@@ -1541,8 +1669,8 @@ class AppleTrackProgressWidget(QWidget):
             p.save()
             p.setClipPath(track_clip)
             grad = QLinearGradient(bar_x, 0, bar_x + fill_w, 0)
-            grad.setColorAt(0.0, QColor(34, 211, 238))
-            grad.setColorAt(1.0, QColor(186, 230, 253))
+            grad.setColorAt(0.0, self._accent_c1)
+            grad.setColorAt(1.0, self._accent_c2)
             p.fillRect(QRectF(bar_x, cy - bar_r, fill_w, bar_h), grad)
             p.restore()
 
@@ -1550,7 +1678,7 @@ class AppleTrackProgressWidget(QWidget):
         kx = bar_x + fill_w
         outer_r = 6.8 if active_scrub else 5.2
         inner_r = 3.8 if active_scrub else 2.9
-        p.setBrush(QColor(56, 189, 248, 215 if active_scrub else 185))
+        p.setBrush(QColor(self._accent_c1.red(), self._accent_c1.green(), self._accent_c1.blue(), 215 if active_scrub else 185))
         p.drawEllipse(QPointF(kx, cy), outer_r, outer_r)
         p.setBrush(QColor(255, 255, 255))
         p.drawEllipse(QPointF(kx, cy), inner_r, inner_r)
@@ -2291,6 +2419,13 @@ class AppleDynamicNotch(QWidget):
         self._song_wave_timer = QTimer(self)
         self._song_wave_timer.timeout.connect(self._tick_song_wave)
 
+        # Adaptive album-art ambient glow state (smoothly transitions across tracks)
+        self._glow_c1 = QColor(_DEFAULT_GLOW_PRIMARY)
+        self._glow_c2 = QColor(_DEFAULT_GLOW_SECONDARY)
+        self._target_glow_c1 = QColor(_DEFAULT_GLOW_PRIMARY)
+        self._target_glow_c2 = QColor(_DEFAULT_GLOW_SECONDARY)
+        self._glow_lerp_active = False
+
         # Services
         self.audio = AudioController()
         self.display = DisplayController()
@@ -2641,6 +2776,7 @@ class AppleDynamicNotch(QWidget):
 
         # Left: High-def Apple Music Album Artwork Card
         self.m_album_art = AppleAlbumArtWidget()
+        self.m_album_art.palette_changed.connect(self._on_album_palette_changed)
         layout.addWidget(self.m_album_art)
 
         # Center: Track & Artist with Segoe UI Variable typography
@@ -3241,9 +3377,9 @@ class AppleDynamicNotch(QWidget):
 
             # Sync live album art photo from playing song (flip R->L & diagonal wave on song change)
             if art_path and os.path.exists(art_path):
-                self.m_album_art.set_album_art(art_path, animate_flip=song_changed)
+                self.m_album_art.set_album_art(art_path, animate_flip=song_changed, fallback_coral=False)
             else:
-                self.m_album_art.set_album_art(None, animate_flip=song_changed)
+                self.m_album_art.set_album_art(None, animate_flip=song_changed, fallback_coral=True)
 
             if song_changed:
                 self.trigger_song_change_wave()
@@ -3257,7 +3393,22 @@ class AppleDynamicNotch(QWidget):
             self.m_artist.setText("Start playback on Spotify, YouTube, or Browser")
             self.m_progress_widget.set_timeline(0, 0)
             self.play_btn.set_icon_type("play")
-            self.m_album_art.set_album_art(None)
+            self.m_album_art.set_album_art(None, fallback_coral=False)
+
+    def _on_album_palette_changed(self, c1, c2):
+        self._target_glow_c1 = QColor(c1)
+        self._target_glow_c2 = QColor(c2)
+        self._glow_lerp_active = True
+
+    def _apply_ambient_glow_colors(self, c1, c2):
+        if hasattr(self, "c_wave_widget"):
+            self.c_wave_widget.set_accent_colors(c1, c2)
+        if hasattr(self, "m_wave_widget"):
+            self.m_wave_widget.set_accent_colors(c1, c2)
+        if hasattr(self, "m_progress_widget"):
+            self.m_progress_widget.set_accent_colors(c1, c2)
+        if hasattr(self, "play_btn"):
+            self.play_btn.set_glow_colors(c1, c2)
 
     def animate_waveform(self):
         # Real-time WASAPI audio peak synchronization
@@ -3304,6 +3455,18 @@ class AppleDynamicNotch(QWidget):
         if (now_ts - self._last_power_poll_ts) >= 0.25:
             self._last_power_poll_ts = now_ts
             self._sync_power_status(initial=False)
+
+        # Smoothly glide ambient album-art glow colors across song changes
+        if self._glow_lerp_active:
+            self._glow_c1 = _lerp_qcolor(self._glow_c1, self._target_glow_c1, 0.18)
+            self._glow_c2 = _lerp_qcolor(self._glow_c2, self._target_glow_c2, 0.18)
+            diff1 = abs(self._glow_c1.red() - self._target_glow_c1.red()) + abs(self._glow_c1.green() - self._target_glow_c1.green()) + abs(self._glow_c1.blue() - self._target_glow_c1.blue())
+            diff2 = abs(self._glow_c2.red() - self._target_glow_c2.red()) + abs(self._glow_c2.green() - self._target_glow_c2.green()) + abs(self._glow_c2.blue() - self._target_glow_c2.blue())
+            if diff1 <= 4 and diff2 <= 4:
+                self._glow_c1 = QColor(self._target_glow_c1)
+                self._glow_c2 = QColor(self._target_glow_c2)
+                self._glow_lerp_active = False
+            self._apply_ambient_glow_colors(self._glow_c1, self._glow_c2)
 
         # Breathe glow on active Mic/Cam privacy LEDs
         if self._mic_apps or self._cam_apps:
@@ -3635,6 +3798,20 @@ class AppleDynamicNotch(QWidget):
         sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
         painter.fillRect(QRectF(px, 0, pw, sheen_h), sheen)
 
+        # Soft adaptive album-art radial glow bloom inside the liquid glass
+        g1 = self._glow_c1
+        g2 = self._glow_c2
+        has_music = getattr(self, "has_active_media", False)
+        if has_music:
+            bloom_r = max(90.0, pw * 0.56)
+            bloom_alpha = 68 if (self.current_state == self.STATE_EXPANDED and self.active_island_mode == 0) else 36
+            bloom = QRadialGradient(QPointF(px + 34.0, ph * 0.58), bloom_r)
+            bloom.setColorAt(0.0, QColor(g1.red(), g1.green(), g1.blue(), bloom_alpha))
+            bloom.setColorAt(0.55, QColor(g2.red(), g2.green(), g2.blue(), int(bloom_alpha * 0.35)))
+            bloom.setColorAt(1.0, QColor(g1.red(), g1.green(), g1.blue(), 0))
+            painter.setBrush(QBrush(bloom))
+            painter.drawRoundedRect(rect, radius, radius)
+
         # Brighter medium-paced circular liquid song-change ripple sweeping top-left -> down-right
         if self._song_wave_active:
             raw_p = min(1.0, max(0.0, (time.time() - self._song_wave_start) / self._song_wave_duration))
@@ -3647,22 +3824,25 @@ class AppleDynamicNotch(QWidget):
             w_grad = QRadialGradient(origin, cur_r)
             inner_pos = max(0.0, 1.0 - (88.0 / cur_r))
             mid_pos = max(0.0, 1.0 - (38.0 / cur_r))
-            w_grad.setColorAt(0.0, QColor(34, 211, 238, 0))
-            w_grad.setColorAt(inner_pos, QColor(56, 189, 248, int(48 * fade)))
-            w_grad.setColorAt(mid_pos, QColor(224, 242, 254, int(195 * fade)))
-            w_grad.setColorAt(0.95, QColor(217, 70, 239, int(135 * fade)))
-            w_grad.setColorAt(1.0, QColor(217, 70, 239, 0))
+            w_peak = _lerp_qcolor(g1, QColor(255, 255, 255), 0.58)
+            w_grad.setColorAt(0.0, QColor(g1.red(), g1.green(), g1.blue(), 0))
+            w_grad.setColorAt(inner_pos, QColor(g1.red(), g1.green(), g1.blue(), int(54 * fade)))
+            w_grad.setColorAt(mid_pos, QColor(w_peak.red(), w_peak.green(), w_peak.blue(), int(195 * fade)))
+            w_grad.setColorAt(0.95, QColor(g2.red(), g2.green(), g2.blue(), int(140 * fade)))
+            w_grad.setColorAt(1.0, QColor(g2.red(), g2.green(), g2.blue(), 0))
             painter.setBrush(QBrush(w_grad))
             painter.drawEllipse(origin, cur_r, cur_r)
 
         painter.restore()
 
-        # Bright luminous blue-cyan-white full-pill perimeter halo
+        # Bright luminous adaptive/sapphire full-pill perimeter halo
+        halo_outer = _lerp_qcolor(QColor(56, 189, 248), g1, 0.72) if has_music else QColor(56, 189, 248)
+        halo_mid = _lerp_qcolor(QColor(125, 211, 252), g1, 0.52) if has_music else QColor(125, 211, 252)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(56, 189, 248, 125), 3.4))
+        painter.setPen(QPen(QColor(halo_outer.red(), halo_outer.green(), halo_outer.blue(), 125), 3.4))
         painter.drawRoundedRect(rect, radius, radius)
 
-        painter.setPen(QPen(QColor(125, 211, 252, 220), 2.0))
+        painter.setPen(QPen(QColor(halo_mid.red(), halo_mid.green(), halo_mid.blue(), 220), 2.0))
         painter.drawRoundedRect(rect, radius, radius)
 
         painter.setPen(QPen(QColor(255, 255, 255, 255), 1.15))
