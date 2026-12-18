@@ -243,8 +243,17 @@ class AppleFaceCompanionWidget(QWidget):
         self.target_bounce_y = 0.0
         self.blush_opacity = 0.0
         self.sparkle_opacity = 0.0
+        self.music_note_opacity = 0.0
         self.is_happy = False
         self.is_giggle = False
+        self.is_starry = False
+
+        # System context mood flags
+        self.low_battery = False
+        self.is_charging = False
+        self.privacy_watching = False
+        self._last_cursor_dx = None
+        self._last_cursor_dy = None
 
         # Activity State Machine
         self.current_activity = 'idle'
@@ -267,9 +276,11 @@ class AppleFaceCompanionWidget(QWidget):
         now = time.time()
         dt = 0.033
 
-        # 1. Idle gentle breathing & sleepy transition after 180s
+        # 1. Idle gentle breathing & sleepy transition (after 180s idle OR low battery when unplugged)
         idle_time = now - self.last_user_activity
-        if idle_time > 180.0 and self.current_activity not in ('sleepy', 'groove'):
+        if self.low_battery and not self.is_grooving and self.current_activity not in ('sleepy', 'happy', 'curious', 'wink_l', 'wink_r'):
+            self._start_activity('sleepy', 10.0)
+        elif idle_time > 180.0 and self.current_activity not in ('sleepy', 'groove'):
             self._start_activity('sleepy', 60.0)
 
         # 2. Activity state machine
@@ -298,6 +309,8 @@ class AppleFaceCompanionWidget(QWidget):
             self.blush_opacity = max(0.0, self.blush_opacity - dt * 0.7)
         if self.sparkle_opacity > 0.0 and self.current_activity not in ('happy', 'groove'):
             self.sparkle_opacity = max(0.0, self.sparkle_opacity - dt * 1.1)
+        if self.music_note_opacity > 0.0 and self.current_activity != 'groove':
+            self.music_note_opacity = max(0.0, self.music_note_opacity - dt * 1.0)
 
         self.update()
 
@@ -387,11 +400,11 @@ class AppleFaceCompanionWidget(QWidget):
                 self.target_mouth_open = 0.75 + 0.25 * math.sin(p * math.pi * 6.0)
         elif self.current_activity == 'sleepy':
             t = time.time()
-            self.eye_scale_y_l = 0.12
-            self.eye_scale_y_r = 0.12
+            self.eye_scale_y_l = 0.24 if self.low_battery else 0.12
+            self.eye_scale_y_r = self.eye_scale_y_l
             self.mouth_mode = 'sleepy'
             self.target_offset_x = 0.0
-            self.target_offset_y = 0.4
+            self.target_offset_y = 0.45
             self.target_tilt_deg = math.sin(t * 0.9) * 3.0
             self.target_bounce_y = math.sin(t * 1.5) * 0.6
         elif self.current_activity == 'groove':
@@ -403,6 +416,7 @@ class AppleFaceCompanionWidget(QWidget):
             self.target_tilt_deg = math.sin(self.groove_phase * 0.5) * 8.0
             self.target_offset_x = math.sin(self.groove_phase * 0.5) * 1.2
             self.sparkle_opacity = min(1.0, self.groove_intensity * 1.2)
+            self.music_note_opacity = min(1.0, 0.55 + self.groove_intensity * 0.6)
             if random.random() < 0.04:
                 self.eye_scale_y_l = 0.12
                 self.eye_scale_y_r = 0.12
@@ -423,29 +437,75 @@ class AppleFaceCompanionWidget(QWidget):
         self.target_bounce_y = 0.0
         self.is_happy = False
         self.is_giggle = False
+        self.is_starry = False
         self.next_action_time = time.time() + random.uniform(1.5, 3.6)
 
-    def trigger_groove(self, peak_value):
+    def set_system_mood(self, low_battery=None, charging=None, privacy_active=None):
+        if low_battery is not None:
+            was_low = self.low_battery
+            self.low_battery = bool(low_battery)
+            if not self.low_battery and was_low and self.current_activity == 'sleepy':
+                self._finish_activity()
+        if charging is not None:
+            self.is_charging = bool(charging)
+        if privacy_active is not None:
+            self.privacy_watching = bool(privacy_active)
+
+    def trigger_delight(self):
         self.last_user_activity = time.time()
+        self.is_starry = True
+        self.is_happy = True
+        self.is_giggle = False
+        self.sparkle_opacity = 1.0
+        self.blush_opacity = 0.7
+        self.target_bounce_y = -2.0
+        self.mouth_mode = 'laugh'
+        self.target_mouth_open = 0.85
+        self._start_activity('happy', 1.45)
+
+    def trigger_song_pop(self):
+        self.last_user_activity = time.time()
+        self.music_note_opacity = 1.0
+        self.sparkle_opacity = 0.9
+        self.target_bounce_y = -1.7
+        self.target_tilt_deg = 6.0 if random.random() > 0.5 else -6.0
+        if not self.is_grooving:
+            self.mouth_mode = 'smile'
+            self.target_mouth_smile = 1.4
+            self.is_happy = True
+            self._start_activity('happy', 0.95)
+
+    def trigger_groove(self, peak_value):
         groove_active = (peak_value > 0.035)
+        if groove_active:
+            self.last_user_activity = time.time()
         self.is_grooving = groove_active
         self.groove_intensity = min(1.0, peak_value * 2.5)
         if groove_active and self.current_activity != 'groove':
+            self.is_starry = False
             self._start_activity('groove', 1.0)
         elif not groove_active and self.current_activity == 'groove':
             self._finish_activity()
 
     def track_cursor(self, dx, dy):
+        moved = (
+            self._last_cursor_dx is None
+            or (abs(dx - self._last_cursor_dx) + abs(dy - self._last_cursor_dy)) > 2.5
+        )
+        self._last_cursor_dx = dx
+        self._last_cursor_dy = dy
         dist = math.hypot(dx, dy)
-        if dist < 650:
+        if moved and dist < 560:
             self.last_user_activity = time.time()
-            if self.current_activity in ('idle', 'look'):
-                self.target_offset_x = max(-1.9, min(1.9, dx / 160.0))
-                self.target_offset_y = max(-1.2, min(1.2, dy / 130.0))
-                self.target_tilt_deg = max(-6.0, min(6.0, dx / 70.0))
+        if dist < 620 and self.current_activity in ('idle', 'look'):
+            self.target_offset_x = max(-2.1, min(2.1, dx / 145.0))
+            self.target_offset_y = max(-1.3, min(1.3, dy / 120.0))
+            self.target_tilt_deg = max(-7.0, min(7.0, dx / 65.0))
 
     def trigger_hover(self):
         self.last_user_activity = time.time()
+        self.is_starry = False
+        self.is_giggle = False
         self.target_bounce_y = -1.2
         self.eye_scale_y_l = 1.15
         self.eye_scale_y_r = 1.15
@@ -462,6 +522,7 @@ class AppleFaceCompanionWidget(QWidget):
         self.target_mouth_open = 1.0
         self.mouth_mode = 'laugh'
         self.is_happy = True
+        self.is_starry = False
         self.is_giggle = True
         self._start_activity('happy', 1.2)
 
@@ -480,7 +541,17 @@ class AppleFaceCompanionWidget(QWidget):
         cy = (h / 2.0) + ((0.5 * scale) if self.show_ring else (1.2 * scale)) + self.bounce_y
 
         if self.show_ring:
-            p.setPen(QPen(QColor(255, 255, 255, 235), 1.35))
+            if self.is_starry:
+                ring_col = QColor(74, 222, 128, 245)
+            elif self.low_battery:
+                ring_col = QColor(251, 191, 36, 235)
+            elif self.is_grooving:
+                ring_col = QColor(125, 211, 252, 245)
+            elif self.privacy_watching:
+                ring_col = QColor(251, 146, 60, 235)
+            else:
+                ring_col = QColor(255, 255, 255, 235)
+            p.setPen(QPen(ring_col, 1.35))
             p.setBrush(Qt.BrushStyle.NoBrush)
             ring_r = min(w, h) / 2.0 - 2.2
             p.drawEllipse(QPointF(cx, h / 2.0), ring_r, ring_r)
@@ -502,19 +573,46 @@ class AppleFaceCompanionWidget(QWidget):
             p.drawEllipse(QPointF(-eye_spacing - 1.4*scale, eye_y + 3.4*scale), 2.3*scale, 1.3*scale)
             p.drawEllipse(QPointF(eye_spacing + 1.4*scale, eye_y + 3.4*scale), 2.3*scale, 1.3*scale)
 
-        # Tiny sparkle accent during delight / groove
+        # Tiny sparkle / music-note accents during delight or groove
         if self.sparkle_opacity > 0.1:
             scol = QColor(253, 224, 71, int(210 * self.sparkle_opacity))
             p.setPen(QPen(scol, 1.1 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             sx, sy = eye_spacing + 4.2*scale, eye_y - 4.2*scale
             p.drawLine(QPointF(sx - 1.6*scale, sy), QPointF(sx + 1.6*scale, sy))
             p.drawLine(QPointF(sx, sy - 1.6*scale), QPointF(sx, sy + 1.6*scale))
+        if self.music_note_opacity > 0.12:
+            ncol = QColor(103, 232, 249, int(230 * self.music_note_opacity))
+            bob = math.sin(time.time() * 6.5) * 1.1 * scale
+            nx, ny = -eye_spacing - 4.0*scale, eye_y - 3.6*scale + bob
+            p.setPen(QPen(ncol, 1.15 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(nx + 0.8*scale, ny - 2.6*scale), QPointF(nx + 0.8*scale, ny + 0.8*scale))
+            p.drawLine(QPointF(nx + 0.8*scale, ny - 2.6*scale), QPointF(nx + 2.4*scale, ny - 1.8*scale))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(ncol))
+            p.drawEllipse(QPointF(nx - 0.1*scale, ny + 0.9*scale), 1.3*scale, 1.0*scale)
 
         # Eyes
         lx = -eye_spacing + self.eye_offset_x
         rx = eye_spacing + self.eye_offset_x
 
-        if self.is_giggle:
+        if self.is_starry:
+            # Starry delighted 4-point eyes on charger plug
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(QColor(253, 224, 71)))
+            sr = 3.0 * scale
+            for ex in (lx, rx):
+                star = QPainterPath()
+                star.moveTo(ex, eye_y - sr)
+                star.lineTo(ex + sr * 0.34, eye_y - sr * 0.34)
+                star.lineTo(ex + sr, eye_y)
+                star.lineTo(ex + sr * 0.34, eye_y + sr * 0.34)
+                star.lineTo(ex, eye_y + sr)
+                star.lineTo(ex - sr * 0.34, eye_y + sr * 0.34)
+                star.lineTo(ex - sr, eye_y)
+                star.lineTo(ex - sr * 0.34, eye_y - sr * 0.34)
+                star.closeSubpath()
+                p.drawPath(star)
+        elif self.is_giggle:
             # Giggling > < eyes on click/poke
             p.setPen(QPen(QColor(255, 255, 255), 1.6 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -543,11 +641,18 @@ class AppleFaceCompanionWidget(QWidget):
                     p.setPen(Qt.PenStyle.NoPen)
                     p.setBrush(QColor(255, 255, 255))
                     p.drawEllipse(QPointF(ex, eye_y), eye_r, eye_r * ey_scale)
-                    # Subtle lively inner eye glint
-                    p.setBrush(QColor(0, 0, 0, 175))
+                    # Alive directional pupil following cursor offset
+                    p.setBrush(QColor(15, 23, 42, 210))
+                    px_off = max(-0.8, min(0.8, self.eye_offset_x * 0.35)) * scale
+                    py_off = max(-0.5, min(0.5, self.eye_offset_y * 0.35)) * scale
                     p.drawEllipse(
-                        QPointF(ex + self.eye_offset_x * 0.22 - 0.5*scale, eye_y - 0.5*scale * ey_scale),
-                        0.65 * scale, 0.65 * scale
+                        QPointF(ex + px_off, eye_y + py_off * ey_scale),
+                        0.85 * scale, 0.85 * scale * min(1.0, ey_scale)
+                    )
+                    p.setBrush(QColor(255, 255, 255, 230))
+                    p.drawEllipse(
+                        QPointF(ex + px_off - 0.35*scale, eye_y + py_off * ey_scale - 0.35*scale),
+                        0.32 * scale, 0.32 * scale
                     )
                 else:
                     p.setPen(QPen(QColor(255, 255, 255), 1.4 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
@@ -3142,6 +3247,10 @@ class AppleDynamicNotch(QWidget):
 
             if song_changed:
                 self.trigger_song_change_wave()
+                if hasattr(self, "c_face_widget"):
+                    self.c_face_widget.trigger_song_pop()
+                if hasattr(self, "exp_face_widget"):
+                    self.exp_face_widget.trigger_song_pop()
         else:
             self._last_song_title = ""
             self.m_title.setText("No active media session")
@@ -3209,8 +3318,11 @@ class AppleDynamicNotch(QWidget):
             mic_apps, cam_apps = PrivacyMonitor.get_active_status()
         self._mic_apps = list(mic_apps or [])
         self._cam_apps = list(cam_apps or [])
-        changed, _ = self.c_privacy_widget.set_status(self._mic_apps, self._cam_apps)
+        changed, n_priv = self.c_privacy_widget.set_status(self._mic_apps, self._cam_apps)
         self.exp_privacy_widget.set_status(self._mic_apps, self._cam_apps)
+        for fw in (getattr(self, "c_face_widget", None), getattr(self, "exp_face_widget", None)):
+            if fw is not None:
+                fw.set_system_mood(privacy_active=bool(n_priv))
         if changed:
             cw, ch = self._collapsed_target_size()
             self.collapsed_view.setFixedSize(cw, ch)
@@ -3223,16 +3335,24 @@ class AppleDynamicNotch(QWidget):
         self.c_battery_widget.set_status(is_plugged, pct)
         self.exp_battery_widget.set_status(is_plugged, pct)
 
+        low_bat = (not is_plugged) and (pct <= 15)
+        for fw in (getattr(self, "c_face_widget", None), getattr(self, "exp_face_widget", None)):
+            if fw is not None:
+                fw.set_system_mood(low_battery=low_bat, charging=is_plugged)
+
         prev_ac = self.last_ac_status
         self.last_ac_status = is_plugged
         if (
             not initial
             and prev_ac is not None
             and is_plugged != prev_ac
-            and time.time() >= getattr(self, "_hud_ready_at", 0.0)
-            and self.current_state != self.STATE_EXPANDED
         ):
-            self.show_hardware_hud("charging" if is_plugged else "battery", pct)
+            if is_plugged:
+                for fw in (getattr(self, "c_face_widget", None), getattr(self, "exp_face_widget", None)):
+                    if fw is not None:
+                        fw.trigger_delight()
+            if time.time() >= getattr(self, "_hud_ready_at", 0.0) and self.current_state != self.STATE_EXPANDED:
+                self.show_hardware_hud("charging" if is_plugged else "battery", pct)
 
     def update_system_stats(self, initial=False):
         now = QTime.currentTime().toString("hh:mm")
