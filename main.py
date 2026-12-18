@@ -5,6 +5,7 @@ import random
 import ctypes
 from ctypes import wintypes
 import time
+import winreg
 
 # Per-monitor High DPI awareness
 try:
@@ -69,6 +70,63 @@ class SystemPower:
         except Exception:
             pass
         return False, 100
+
+
+class PrivacyMonitor:
+    """Detects active Windows microphone and webcam access via CapabilityAccessManager ConsentStore."""
+    _SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{}"
+
+    @staticmethod
+    def _format_app_name(raw_key, is_nonpackaged=False):
+        if is_nonpackaged:
+            name = os.path.basename(raw_key.replace("#", "\\"))
+            return name[:-4] if name.lower().endswith(".exe") else name
+        base = raw_key.split("_")[0]
+        return base.split(".")[-1] if "." in base else base
+
+    @staticmethod
+    def _is_entry_active(parent_key, sub_name):
+        with winreg.OpenKey(parent_key, sub_name) as ak:
+            try:
+                start, _ = winreg.QueryValueEx(ak, "LastUsedTimeStart")
+                stop, _ = winreg.QueryValueEx(ak, "LastUsedTimeStop")
+                return bool(start and stop == 0)
+            except FileNotFoundError:
+                return False
+
+    @classmethod
+    def _scan_capability(cls, cap_name):
+        apps = []
+        subpath = cls._SUBKEY.format(cap_name)
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(root, subpath) as key:
+                    n_sub, _, _ = winreg.QueryInfoKey(key)
+                    for i in range(n_sub):
+                        sub_name = winreg.EnumKey(key, i)
+                        if sub_name == "NonPackaged":
+                            with winreg.OpenKey(key, sub_name) as np_key:
+                                n_np, _, _ = winreg.QueryInfoKey(np_key)
+                                for j in range(n_np):
+                                    app_key = winreg.EnumKey(np_key, j)
+                                    if cls._is_entry_active(np_key, app_key):
+                                        app = cls._format_app_name(app_key, is_nonpackaged=True)
+                                        if app and app not in apps:
+                                            apps.append(app)
+                        elif cls._is_entry_active(key, sub_name):
+                            app = cls._format_app_name(sub_name, is_nonpackaged=False)
+                            if app and app not in apps:
+                                apps.append(app)
+            except OSError:
+                pass
+        return apps
+
+    @classmethod
+    def get_active_status(cls):
+        try:
+            return cls._scan_capability("microphone"), cls._scan_capability("webcam")
+        except Exception:
+            return [], []
 
 
 # ==========================================
@@ -1631,6 +1689,80 @@ class AppleHardwareHudWidget(QWidget):
         p.drawText(QRectF(248.0, 0.0, w - 260.0, h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, right_txt)
 
 
+class ApplePrivacyLedWidget(QWidget):
+    """iOS-style glowing green (Camera) and orange (Microphone) privacy indicator dots."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._mic_apps = []
+        self._cam_apps = []
+        self.setFixedSize(0, 16)
+        self.hide()
+
+    def set_status(self, mic_apps, cam_apps):
+        new_mic = list(mic_apps or [])
+        new_cam = list(cam_apps or [])
+        changed = (new_mic != self._mic_apps) or (new_cam != self._cam_apps)
+        self._mic_apps = new_mic
+        self._cam_apps = new_cam
+
+        n = int(bool(self._cam_apps)) + int(bool(self._mic_apps))
+        if n == 0:
+            self.setFixedSize(0, 16)
+            self.setToolTip("")
+            self.hide()
+        else:
+            self.setFixedSize(12 if n == 1 else 22, 16)
+            tips = []
+            if self._cam_apps:
+                tips.append(f"Camera: {', '.join(self._cam_apps[:3])}")
+            if self._mic_apps:
+                tips.append(f"Mic: {', '.join(self._mic_apps[:3])}")
+            self.setToolTip(" | ".join(tips))
+            self.show()
+
+        if changed:
+            self.update()
+        return changed, n
+
+    def _draw_led(self, p, cx, cy, core_color, pulse):
+        halo_r = 4.8 + pulse * 1.4
+        halo = QRadialGradient(QPointF(cx, cy), halo_r)
+        halo.setColorAt(0.0, QColor(core_color.red(), core_color.green(), core_color.blue(), int(145 + pulse * 75)))
+        halo.setColorAt(0.55, QColor(core_color.red(), core_color.green(), core_color.blue(), int(55 + pulse * 45)))
+        halo.setColorAt(1.0, QColor(core_color.red(), core_color.green(), core_color.blue(), 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(halo))
+        p.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
+
+        p.setBrush(QBrush(core_color))
+        p.drawEllipse(QPointF(cx, cy), 3.1, 3.1)
+
+        # Tiny specular core dot
+        p.setBrush(QBrush(QColor(255, 255, 255, int(135 + pulse * 55))))
+        p.drawEllipse(QPointF(cx - 0.8, cy - 0.8), 1.0, 1.0)
+
+    def paintEvent(self, e):
+        leds = []
+        if self._cam_apps:
+            leds.append(QColor(34, 197, 94))   # Camera: iOS Emerald Green
+        if self._mic_apps:
+            leds.append(QColor(249, 115, 22))  # Microphone: iOS Amber-Orange
+        if not leds:
+            return
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pulse = 0.5 + 0.5 * math.sin(time.time() * 4.2)
+        cy = self.height() / 2.0
+
+        if len(leds) == 1:
+            self._draw_led(p, self.width() / 2.0, cy, leds[0], pulse)
+        else:
+            self._draw_led(p, 5.5, cy, leds[0], pulse)
+            self._draw_led(p, 16.5, cy, leds[1], pulse)
+
+
 class AppleVerticalPillSlider(QWidget):
     """
     Control-Center style vertical rounded pill slider (bottom-up white fill)
@@ -2037,6 +2169,8 @@ class AppleDynamicNotch(QWidget):
         self._last_hud_muted = None
         self._last_hud_bright = None
         self._last_power_poll_ts = 0.0
+        self._mic_apps = []
+        self._cam_apps = []
         self.has_active_media = False
         self._last_song_title = ""
         self._tl_anchor_pos = 0.0
@@ -2163,9 +2297,15 @@ class AppleDynamicNotch(QWidget):
         mx = (self.CANVAS_W - int(pill_w)) // 2 - 4
         self.setMask(QRegion(mx, 0, int(pill_w) + 8, int(pill_h) + 6, QRegion.RegionType.Rectangle))
 
+    def _collapsed_target_size(self):
+        n_dots = int(bool(self._cam_apps)) + int(bool(self._mic_apps))
+        extra_w = 18 if n_dots == 1 else (28 if n_dots >= 2 else 0)
+        return self.COLLAPSED_W + extra_w, self.COLLAPSED_H
+
     def set_notch_size(self, size):
         self._current_size = size
         w = size.width()
+        cw, _ = self._collapsed_target_size()
         denom = float(self._anim_end_w - self._anim_start_w)
         if abs(denom) > 0.5:
             frac = max(0.0, min(1.0, (w - self._anim_start_w) / denom))
@@ -2174,8 +2314,8 @@ class AppleDynamicNotch(QWidget):
         # Switch inner content views cleanly when pill width fits content cleanly
         if self.current_state == self.STATE_EXPANDED:
             self.hud_view.hide()
-            total_delta = float(self.EXPANDED_W - self.COLLAPSED_W)
-            progress = max(0.0, min(1.0, (w - self.COLLAPSED_W) / total_delta)) if total_delta > 0 else 1.0
+            total_delta = float(self.EXPANDED_W - cw)
+            progress = max(0.0, min(1.0, (w - cw) / total_delta)) if total_delta > 0 else 1.0
             if progress > 0.72 and not self.expanded_view.isVisible():
                 self.collapsed_view.hide()
                 self.expanded_view.show()
@@ -2186,7 +2326,8 @@ class AppleDynamicNotch(QWidget):
                 self.collapsed_view.hide()
         elif self.current_state == self.STATE_HUD:
             self.expanded_view.hide()
-            if w >= self.COLLAPSED_W + 28:
+            switch_w = min(self.HUD_W - 14, cw + 24)
+            if w >= switch_w:
                 if self.collapsed_view.isVisible():
                     self.collapsed_view.hide()
                 if not self.hud_view.isVisible():
@@ -2197,9 +2338,9 @@ class AppleDynamicNotch(QWidget):
         else:
             if w < self.HUD_W - 22 and self.hud_view.isVisible():
                 self.hud_view.hide()
-            if w <= self.COLLAPSED_W + 60 and self.expanded_view.isVisible():
+            if w <= cw + 60 and self.expanded_view.isVisible():
                 self.expanded_view.hide()
-            if w <= self.COLLAPSED_W + 18 and not self.collapsed_view.isVisible():
+            if w <= cw + 18 and not self.collapsed_view.isVisible():
                 self.expanded_view.hide()
                 self.hud_view.hide()
                 self.collapsed_view.show()
@@ -2261,10 +2402,13 @@ class AppleDynamicNotch(QWidget):
 
         layout.addWidget(ApplePillDivider(13))
 
-        # Far Right: Crisp White Vector Clock
+        # Far Right: Crisp White Vector Clock + Dynamic Privacy LED Indicator
         self.c_clock_widget = AppleClockWidget()
         self.c_clock_widget.setFixedSize(36, 16)
         layout.addWidget(self.c_clock_widget)
+
+        self.c_privacy_widget = ApplePrivacyLedWidget()
+        layout.addWidget(self.c_privacy_widget)
 
     # ==========================================
     # 2. EXPANDED VIEW (Sleek Apple Dynamic Island)
@@ -2277,7 +2421,7 @@ class AppleDynamicNotch(QWidget):
 
         # Top Mini Toolbar: Apple-style mode chips & controls
         top_bar = QHBoxLayout()
-        top_bar.setSpacing(4)
+        top_bar.setSpacing(3)
 
         self.mode_chips = []
         chips_meta = [("music", "Music", 74, 0), ("clips", "Clips", 66, 1), ("controls", "Controls", 84, 2)]
@@ -2303,6 +2447,9 @@ class AppleDynamicNotch(QWidget):
         self.settings_btn.setToolTip("Settings & Auto-Update")
         self.settings_btn.clicked.connect(self.toggle_settings_mode)
         top_bar.addWidget(self.settings_btn)
+
+        self.exp_privacy_widget = ApplePrivacyLedWidget()
+        top_bar.addWidget(self.exp_privacy_widget)
 
         top_bar.addStretch()
 
@@ -2848,8 +2995,9 @@ class AppleDynamicNotch(QWidget):
     def _hide_hardware_hud(self):
         if self.current_state != self.STATE_HUD:
             return
+        cw, ch = self._collapsed_target_size()
         self.transition_to(
-            self.COLLAPSED_W, self.COLLAPSED_H, self.COLLAPSED_RADIUS,
+            cw, ch, self.COLLAPSED_RADIUS,
             self.STATE_COLLAPSED, 0
         )
 
@@ -3048,8 +3196,27 @@ class AppleDynamicNotch(QWidget):
             self._last_power_poll_ts = now_ts
             self._sync_power_status(initial=False)
 
+        # Breathe glow on active Mic/Cam privacy LEDs
+        if self._mic_apps or self._cam_apps:
+            self.c_privacy_widget.update()
+            self.exp_privacy_widget.update()
+
         # Refresh animated border lights (converging from left & right to mid)
         self.update()
+
+    def _sync_privacy_status(self, mic_apps=None, cam_apps=None):
+        if mic_apps is None or cam_apps is None:
+            mic_apps, cam_apps = PrivacyMonitor.get_active_status()
+        self._mic_apps = list(mic_apps or [])
+        self._cam_apps = list(cam_apps or [])
+        changed, _ = self.c_privacy_widget.set_status(self._mic_apps, self._cam_apps)
+        self.exp_privacy_widget.set_status(self._mic_apps, self._cam_apps)
+        if changed:
+            cw, ch = self._collapsed_target_size()
+            self.collapsed_view.setFixedSize(cw, ch)
+            self.collapsed_view.move((self.CANVAS_W - cw) // 2, 0)
+            if self.current_state == self.STATE_COLLAPSED and (cw, ch) != (self._current_size.width(), self._current_size.height()):
+                self.transition_to(cw, ch, self.COLLAPSED_RADIUS, self.STATE_COLLAPSED, 0)
 
     def _sync_power_status(self, initial=False):
         is_plugged, pct = SystemPower.get_status()
@@ -3073,6 +3240,7 @@ class AppleDynamicNotch(QWidget):
 
         self._last_power_poll_ts = time.time()
         self._sync_power_status(initial=initial)
+        self._sync_privacy_status()
 
         if self.active_island_mode == 2 and not self.c_vol_slider.isSliderDown():
             vol = self.audio.get_volume()
@@ -3105,8 +3273,8 @@ class AppleDynamicNotch(QWidget):
         if hasattr(self, "anim") and self.anim.state() == QPropertyAnimation.State.Running:
             self.anim.stop()
 
-        # Pre-widen mask once on expand/HUD so hit-test covers target bounds without resize flicker
-        if state in (self.STATE_EXPANDED, self.STATE_HUD):
+        # Pre-widen mask once on expand/HUD/collapsed-resize so hit-test covers target bounds without resize flicker
+        if state in (self.STATE_EXPANDED, self.STATE_HUD) or (prev_state == self.STATE_COLLAPSED and state == self.STATE_COLLAPSED):
             self._set_pill_mask(max(target_w, self._current_size.width()), max(target_h, self._current_size.height()))
 
         if prev_state == self.STATE_EXPANDED and state == self.STATE_EXPANDED:
@@ -3125,6 +3293,10 @@ class AppleDynamicNotch(QWidget):
             self.hud_view.hide()
             self.collapsed_view.show()
             self.expanded_view.hide()
+        elif prev_state == self.STATE_COLLAPSED:
+            self.expanded_view.hide()
+            self.hud_view.hide()
+            self.collapsed_view.show()
         else:
             if prev_state == self.STATE_HUD:
                 self.expanded_view.hide()
@@ -3152,7 +3324,8 @@ class AppleDynamicNotch(QWidget):
                 self.expanded_view.hide()
                 self.hud_view.hide()
                 self.collapsed_view.show()
-                self._set_pill_mask(self.COLLAPSED_W, self.COLLAPSED_H)
+                cw, ch = self._collapsed_target_size()
+                self._set_pill_mask(cw, ch)
             elif self.current_state == self.STATE_HUD:
                 self.expanded_view.hide()
                 self.collapsed_view.hide()
@@ -3178,8 +3351,9 @@ class AppleDynamicNotch(QWidget):
             pw = max(self._current_size.width(), self.HUD_W)
             ph = max(self._current_size.height(), self.HUD_H)
         else:
-            pw = max(self._current_size.width(), self.COLLAPSED_W)
-            ph = max(self._current_size.height(), self.COLLAPSED_H)
+            cw, ch = self._collapsed_target_size()
+            pw = max(self._current_size.width(), cw)
+            ph = max(self._current_size.height(), ch)
         px = (self.width() - pw) // 2
         return QRect(px - 4, -8, pw + 8, ph + 12).contains(local_pos)
 
@@ -3255,8 +3429,9 @@ class AppleDynamicNotch(QWidget):
             return
         self._outside_since = None
         self._programmatic_open_until = 0.0
+        cw, ch = self._collapsed_target_size()
         self.transition_to(
-            self.COLLAPSED_W, self.COLLAPSED_H, self.COLLAPSED_RADIUS,
+            cw, ch, self.COLLAPSED_RADIUS,
             self.STATE_COLLAPSED, 0
         )
 
