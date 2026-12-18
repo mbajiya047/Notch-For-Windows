@@ -45,9 +45,11 @@ from drop_shelf_widget import AppleDropShelfWidget
 from focus_timer_widget import AppleCollapsedTimerBadge, AppleTimerIslandWidget, FocusTimerController
 from system_tools_service import (
     NetworkSpeedTracker,
+    PrivacyMonitor,
     QuickToolsController,
     SingleInstanceBridge,
     SystemPower,
+    SystemTelemetryWorker,
 )
 from updater_service import (
     APP_VERSION,
@@ -55,63 +57,6 @@ from updater_service import (
     UpdateDownloadWorker,
     launch_self_replace_and_restart,
 )
-
-
-class PrivacyMonitor:
-    """Detects active Windows microphone and webcam access via CapabilityAccessManager ConsentStore."""
-    _SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{}"
-
-    @staticmethod
-    def _format_app_name(raw_key, is_nonpackaged=False):
-        if is_nonpackaged:
-            name = os.path.basename(raw_key.replace("#", "\\"))
-            return name[:-4] if name.lower().endswith(".exe") else name
-        base = raw_key.split("_")[0]
-        return base.split(".")[-1] if "." in base else base
-
-    @staticmethod
-    def _is_entry_active(parent_key, sub_name):
-        with winreg.OpenKey(parent_key, sub_name) as ak:
-            try:
-                start, _ = winreg.QueryValueEx(ak, "LastUsedTimeStart")
-                stop, _ = winreg.QueryValueEx(ak, "LastUsedTimeStop")
-                return bool(start and stop == 0)
-            except FileNotFoundError:
-                return False
-
-    @classmethod
-    def _scan_capability(cls, cap_name):
-        apps = []
-        subpath = cls._SUBKEY.format(cap_name)
-        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-            try:
-                with winreg.OpenKey(root, subpath) as key:
-                    n_sub, _, _ = winreg.QueryInfoKey(key)
-                    for i in range(n_sub):
-                        sub_name = winreg.EnumKey(key, i)
-                        if sub_name == "NonPackaged":
-                            with winreg.OpenKey(key, sub_name) as np_key:
-                                n_np, _, _ = winreg.QueryInfoKey(np_key)
-                                for j in range(n_np):
-                                    app_key = winreg.EnumKey(np_key, j)
-                                    if cls._is_entry_active(np_key, app_key):
-                                        app = cls._format_app_name(app_key, is_nonpackaged=True)
-                                        if app and app not in apps:
-                                            apps.append(app)
-                        elif cls._is_entry_active(key, sub_name):
-                            app = cls._format_app_name(sub_name, is_nonpackaged=False)
-                            if app and app not in apps:
-                                apps.append(app)
-            except OSError:
-                pass
-        return apps
-
-    @classmethod
-    def get_active_status(cls):
-        try:
-            return cls._scan_capability("microphone"), cls._scan_capability("webcam")
-        except Exception:
-            return [], []
 
 
 # ==========================================
@@ -252,14 +197,23 @@ class AppleFaceCompanionWidget(QWidget):
         self.groove_phase = 0.0
         self.groove_intensity = 0.0
 
-        # Frame animation loop (30 FPS)
+        # Frame animation loop (50 FPS when visible; paused when hidden)
         self.anim_timer = QTimer(self)
         self.anim_timer.timeout.connect(self._animation_tick)
-        self.anim_timer.start(33)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self.anim_timer.isActive():
+            self.anim_timer.start(20)
+
+    def hideEvent(self, e):
+        if self.anim_timer.isActive():
+            self.anim_timer.stop()
+        super().hideEvent(e)
 
     def _animation_tick(self):
         now = time.time()
-        dt = 0.033
+        dt = 0.020
 
         # 1. Idle gentle breathing & sleepy transition (after 180s idle OR low battery when unplugged)
         idle_time = now - self.last_user_activity
@@ -282,12 +236,12 @@ class AppleFaceCompanionWidget(QWidget):
                 self._update_current_activity(elapsed)
 
         # 3. Smooth spring interpolation towards targets
-        self.eye_offset_x += (self.target_offset_x - self.eye_offset_x) * 0.25
-        self.eye_offset_y += (self.target_offset_y - self.eye_offset_y) * 0.25
-        self.mouth_smile += (self.target_mouth_smile - self.mouth_smile) * 0.22
-        self.mouth_open += (self.target_mouth_open - self.mouth_open) * 0.28
-        self.tilt_deg += (self.target_tilt_deg - self.tilt_deg) * 0.2
-        self.bounce_y += (self.target_bounce_y - self.bounce_y) * 0.3
+        self.eye_offset_x += (self.target_offset_x - self.eye_offset_x) * 0.18
+        self.eye_offset_y += (self.target_offset_y - self.eye_offset_y) * 0.18
+        self.mouth_smile += (self.target_mouth_smile - self.mouth_smile) * 0.16
+        self.mouth_open += (self.target_mouth_open - self.mouth_open) * 0.21
+        self.tilt_deg += (self.target_tilt_deg - self.tilt_deg) * 0.15
+        self.bounce_y += (self.target_bounce_y - self.bounce_y) * 0.22
 
         # 4. Fade micro-accents
         if self.blush_opacity > 0.0:
@@ -755,14 +709,23 @@ class AppleWaveformWidget(QWidget):
             else:
                 targets = [2.4] * 10
 
-        # Smooth medium attack and graceful decay
+        # Smooth 60 FPS attack and graceful decay (skip redundant repaints once settled)
+        moved = is_audio_active
         for i in range(10):
-            if targets[i] >= self.bars[i]:
-                self.bars[i] = self.bars[i] * 0.55 + targets[i] * 0.45
+            old_b = self.bars[i]
+            if targets[i] >= old_b:
+                new_b = old_b * 0.66 + targets[i] * 0.34
             else:
-                self.bars[i] = self.bars[i] * 0.82 + targets[i] * 0.18
+                new_b = old_b * 0.87 + targets[i] * 0.13
+            if abs(new_b - old_b) > 0.025:
+                moved = True
+                self.bars[i] = new_b
+            elif not is_audio_active and abs(old_b - targets[i]) <= 0.025:
+                self.bars[i] = targets[i]
 
-        self.update()
+        if moved:
+            self.update()
+        return moved
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -2536,7 +2499,16 @@ class AppleDynamicNotch(QWidget):
         self._current_size = QSize(self.COLLAPSED_W, self.COLLAPSED_H)
         self._anim_start_w = self.COLLAPSED_W
         self._anim_end_w = self.COLLAPSED_W
+        self._anim_start_h = self.COLLAPSED_H
+        self._anim_end_h = self.COLLAPSED_H
         self._anim_start_radius = self.COLLAPSED_RADIUS
+
+        # Persistent single spring animation (no per-transition object/slot churn)
+        self._size_anim = QPropertyAnimation(self, b"notch_size")
+        self._size_anim.finished.connect(self._on_transition_finished)
+        self._last_mask_rect = None
+        self._hover_open_grace_until = 0.0
+        self._target_exp_h = self.EXPANDED_H
 
         self.active_island_mode = 0  # 0=Music, 1=Clipboard, 2=Quick Controls, 3=Settings
         self._last_main_mode = 0
@@ -2592,8 +2564,8 @@ class AppleDynamicNotch(QWidget):
         self.display = DisplayController()
         self.network = NetworkController()
         self.clipboard_svc = ClipboardService()
-        self.net_speed = NetworkSpeedTracker()
         self.timer_ctrl = FocusTimerController(self)
+        self.telemetry = SystemTelemetryWorker(self)
 
         # Setup Window Properties
         self.setWindowFlags(
@@ -2620,6 +2592,8 @@ class AppleDynamicNotch(QWidget):
         self.clipboard_svc.item_added.connect(self.on_clipboard_item_added)
         self.timer_ctrl.ticked.connect(self._on_timer_ticked)
         self.timer_ctrl.finished.connect(self._on_timer_finished)
+        self.telemetry.power_updated.connect(lambda p, pct, rem: self._on_telemetry_power(p, pct, rem, initial=False))
+        self.telemetry.metrics_updated.connect(self._on_telemetry_metrics)
         self.audio.volume_changed.connect(self.on_system_volume_changed)
         self.audio.audio_hub_updated.connect(self.on_audio_hub_updated)
         self.audio.lyrics_updated.connect(self.on_lyrics_updated)
@@ -2648,16 +2622,18 @@ class AppleDynamicNotch(QWidget):
         self.tick_timer.timeout.connect(self.update_system_stats)
         self.tick_timer.start(1000)
 
-        # Waveform animation timer (Smooth fluid sync)
+        # 60 FPS visual loop for silky smooth waveforms, glow transitions, and cursor physics
         self.wave_timer = QTimer(self)
         self.wave_timer.timeout.connect(self.animate_waveform)
-        self.wave_timer.start(28)
+        self.wave_timer.start(16)
 
         self.media_poll_timer = QTimer(self)
         self.media_poll_timer.timeout.connect(self.poll_media_session)
         self.media_poll_timer.start(900)
 
-        # Initial data sync
+        # Initial data sync & start background telemetry monitor
+        self._on_telemetry_power(*SystemPower.get_detailed_status(), initial=True)
+        self.telemetry.start()
         self.update_system_stats(initial=True)
         self.poll_media_session()
         if db.get_setting("auto_update_check", "1") == "1":
@@ -2741,7 +2717,10 @@ class AppleDynamicNotch(QWidget):
 
     def _set_pill_mask(self, pill_w, pill_h):
         mx = (self.CANVAS_W - int(pill_w)) // 2 - 4
-        self.setMask(QRegion(mx, 0, int(pill_w) + 8, int(pill_h) + 6, QRegion.RegionType.Rectangle))
+        key = (mx, int(pill_w) + 8, int(pill_h) + 6)
+        if key != getattr(self, "_last_mask_rect", None):
+            self._last_mask_rect = key
+            self.setMask(QRegion(key[0], 0, key[1], key[2], QRegion.RegionType.Rectangle))
 
     def _collapsed_target_size(self):
         vis = getattr(self, "_pill_vis", {"battery": True, "face": True, "wave": True, "clock": True, "privacy": True})
@@ -2774,25 +2753,40 @@ class AppleDynamicNotch(QWidget):
     def set_notch_size(self, size):
         self._current_size = size
         w = size.width()
+        h = size.height()
         cw, _ = self._collapsed_target_size()
-        denom = float(self._anim_end_w - self._anim_start_w)
-        if abs(denom) > 0.5:
-            frac = max(0.0, min(1.0, (w - self._anim_start_w) / denom))
-            self._current_radius = self._anim_start_radius + frac * (self._target_radius - self._anim_start_radius)
 
-        # Switch inner content views cleanly when pill width fits content cleanly
+        dw = float(self._anim_end_w - self._anim_start_w)
+        dh = float(self._anim_end_h - self._anim_start_h)
+        if abs(dw) >= abs(dh) and abs(dw) > 0.5:
+            frac = max(0.0, min(1.0, (w - self._anim_start_w) / dw))
+        elif abs(dh) > 0.5:
+            frac = max(0.0, min(1.0, (h - self._anim_start_h) / dh))
+        else:
+            frac = 1.0
+        self._current_radius = self._anim_start_radius + frac * (self._target_radius - self._anim_start_radius)
+
+        w_int = max(1, int(round(w)))
+        h_int = max(1, int(round(h)))
+        clip_x = max(0, (self.EXPANDED_W - w_int) // 2)
+        clip_w = max(1, min(self.EXPANDED_W, w_int))
+
+        # Smooth liquid-curtain content handoff with exact child clip mask (zero layout pops)
         if self.current_state == self.STATE_EXPANDED:
             self.hud_view.hide()
             total_delta = float(self.EXPANDED_W - cw)
             progress = max(0.0, min(1.0, (w - cw) / total_delta)) if total_delta > 0 else 1.0
-            if progress > 0.72 and not self.expanded_view.isVisible():
-                self.collapsed_view.hide()
-                self.expanded_view.show()
-            elif progress <= 0.28 and not self.collapsed_view.isVisible():
-                self.expanded_view.hide()
-                self.collapsed_view.show()
-            elif 0.28 < progress <= 0.72 and self.collapsed_view.isVisible():
-                self.collapsed_view.hide()
+            if progress >= 0.25:
+                if self.collapsed_view.isVisible():
+                    self.collapsed_view.hide()
+                self.expanded_view.setMask(QRegion(clip_x, 0, clip_w, h_int))
+                if not self.expanded_view.isVisible():
+                    self.expanded_view.show()
+            else:
+                if self.expanded_view.isVisible():
+                    self.expanded_view.hide()
+                if not self.collapsed_view.isVisible():
+                    self.collapsed_view.show()
         elif self.current_state == self.STATE_HUD:
             self.expanded_view.hide()
             switch_w = min(self.HUD_W - 14, cw + 24)
@@ -2807,12 +2801,13 @@ class AppleDynamicNotch(QWidget):
         else:
             if w < self.HUD_W - 22 and self.hud_view.isVisible():
                 self.hud_view.hide()
-            if w <= cw + 60 and self.expanded_view.isVisible():
-                self.expanded_view.hide()
-            if w <= cw + 18 and not self.collapsed_view.isVisible():
-                self.expanded_view.hide()
-                self.hud_view.hide()
-                self.collapsed_view.show()
+            if w > cw + 55 and self.expanded_view.isVisible():
+                self.expanded_view.setMask(QRegion(clip_x, 0, clip_w, h_int))
+            else:
+                if self.expanded_view.isVisible():
+                    self.expanded_view.hide()
+                if not self.collapsed_view.isVisible():
+                    self.collapsed_view.show()
 
         self.update()
 
@@ -3084,13 +3079,19 @@ class AppleDynamicNotch(QWidget):
             self.settings_btn.set_active(mode_idx == 3)
 
         target_h, stack_h = self._expanded_target_heights(mode_idx)
-        self.island_stack.setFixedHeight(stack_h)
-        self.expanded_view.setFixedSize(self.EXPANDED_W, target_h)
+        self._target_exp_h = target_h
+        self._target_stack_h = stack_h
+        if target_h >= self.expanded_view.height():
+            self.island_stack.setFixedHeight(stack_h)
+            self.expanded_view.setFixedSize(self.EXPANDED_W, target_h)
         if self.current_state == self.STATE_EXPANDED and self._current_size.height() != target_h:
             self.transition_to(
                 self.EXPANDED_W, target_h, self.EXPANDED_RADIUS,
                 self.STATE_EXPANDED, 1
             )
+        elif self.current_state != self.STATE_EXPANDED:
+            self.island_stack.setFixedHeight(stack_h)
+            self.expanded_view.setFixedSize(self.EXPANDED_W, target_h)
 
         if mode_idx == 1 and hasattr(self, "clip_list_layout"):
             self.update_clipboard_island_view()
@@ -3207,6 +3208,7 @@ class AppleDynamicNotch(QWidget):
         """)
         self.m_lyrics_bar.hide()
         root.addWidget(self.m_lyrics_bar)
+        root.addStretch()
 
         self.island_stack.addWidget(page)
 
@@ -3217,8 +3219,11 @@ class AppleDynamicNotch(QWidget):
 
         target_h, stack_h = self._expanded_target_heights(0)
         if self.active_island_mode == 0:
-            self.island_stack.setFixedHeight(stack_h)
-            self.expanded_view.setFixedSize(self.EXPANDED_W, target_h)
+            self._target_exp_h = target_h
+            self._target_stack_h = stack_h
+            if target_h >= self.expanded_view.height() or self.current_state != self.STATE_EXPANDED:
+                self.island_stack.setFixedHeight(stack_h)
+                self.expanded_view.setFixedSize(self.EXPANDED_W, target_h)
             if self.current_state == self.STATE_EXPANDED:
                 self.transition_to(
                     self.EXPANDED_W, target_h, self.EXPANDED_RADIUS,
@@ -4304,10 +4309,12 @@ class AppleDynamicNotch(QWidget):
                 QPushButton:hover { background: rgba(38, 64, 110, 225); color: #FFFFFF; border-color: #BAE6FD; }
             """)
 
-    def _sync_quick_tools_state(self):
-        night_on = QuickToolsController.is_night_light_enabled()
-        dnd_on = QuickToolsController.is_dnd_enabled()
-        self._dnd_active = dnd_on
+    def _sync_quick_tools_state(self, night_on=None, dnd_on=None):
+        if night_on is None:
+            night_on = QuickToolsController.is_night_light_enabled()
+        if dnd_on is None:
+            dnd_on = QuickToolsController.is_dnd_enabled()
+        self._dnd_active = bool(dnd_on)
         if hasattr(self, "c_night_btn"):
             self._style_quick_tool_pill(
                 self.c_night_btn, night_on,
@@ -4320,12 +4327,16 @@ class AppleDynamicNotch(QWidget):
             )
 
     def _on_toggle_night_light(self):
-        QuickToolsController.toggle_night_light()
-        self._sync_quick_tools_state()
+        new_state = QuickToolsController.toggle_night_light()
+        self._sync_quick_tools_state(night_on=new_state, dnd_on=getattr(self, "_dnd_active", False))
+        if hasattr(self, "telemetry"):
+            self.telemetry.refresh_now()
 
     def _on_toggle_dnd(self):
-        QuickToolsController.toggle_dnd()
-        self._sync_quick_tools_state()
+        new_state = QuickToolsController.toggle_dnd()
+        self._sync_quick_tools_state(night_on=QuickToolsController.is_night_light_enabled(), dnd_on=new_state)
+        if hasattr(self, "telemetry"):
+            self.telemetry.refresh_now()
 
     def on_toggle_wifi(self):
         desired = not self.network.wifi_on
@@ -4470,33 +4481,34 @@ class AppleDynamicNotch(QWidget):
             """)
 
     def animate_waveform(self):
-        # Real-time WASAPI audio peak synchronization
+        # O(1) background-sampled WASAPI peak (zero COM stalls on GUI thread)
         peak_val = self.audio.get_peak_value()
         is_playing = (getattr(self, "media_status", "None") == "Playing") or (peak_val > 0.015)
-        self.c_wave_widget.update_audio_sync(peak_val, is_playing)
-        if hasattr(self, "m_wave_widget"):
+
+        if hasattr(self, "c_wave_widget") and self.c_wave_widget.isVisibleTo(self):
+            self.c_wave_widget.update_audio_sync(peak_val, is_playing)
+        if hasattr(self, "m_wave_widget") and self.current_state == self.STATE_EXPANDED and self.active_island_mode == 0:
             self.m_wave_widget.update_audio_sync(peak_val, is_playing)
+
         if is_playing and self.play_btn.icon_type != "pause":
             self.play_btn.set_icon_type("pause")
         elif not is_playing and self.play_btn.icon_type != "play":
             self.play_btn.set_icon_type("play")
 
-        # Update animated Face Companion groove and cursor tracking
+        # Update visible Face Companion groove and cursor tracking smoothly at 60 FPS
         cursor_pos = QCursor.pos()
         geom = self.geometry()
-        cx = geom.center().x()
-        cy = geom.center().y()
-        dx = cursor_pos.x() - cx
-        dy = cursor_pos.y() - cy
+        dx = cursor_pos.x() - geom.center().x()
+        dy = cursor_pos.y() - geom.center().y()
 
-        if hasattr(self, "c_face_widget"):
+        if hasattr(self, "c_face_widget") and self.c_face_widget.isVisibleTo(self):
             self.c_face_widget.trigger_groove(peak_val if is_playing else 0.0)
             self.c_face_widget.track_cursor(dx, dy)
-        if hasattr(self, "exp_face_widget"):
+        if hasattr(self, "exp_face_widget") and self.current_state == self.STATE_EXPANDED:
             self.exp_face_widget.trigger_groove(peak_val if is_playing else 0.0)
             self.exp_face_widget.track_cursor(dx, dy)
 
-        # Smoothly glide music scrub bar at ~35fps when expanded Music tab is visible
+        # Smoothly glide music scrub bar at 60fps when expanded Music tab is visible
         if (
             self.active_island_mode == 0
             and self.current_state == self.STATE_EXPANDED
@@ -4508,19 +4520,15 @@ class AppleDynamicNotch(QWidget):
             if self._lyrics_enabled:
                 self._sync_live_lyric_line()
 
-        # Auto-collapse reliably whenever cursor leaves notch (prevents stuck-open states)
+        # Auto-collapse reliably whenever cursor leaves notch
         self._sync_auto_collapse(cursor_pos)
 
-        # Fast AC charger plug/unplug check (~250ms) so power HUD triggers promptly
-        now_ts = time.time()
-        if (now_ts - self._last_power_poll_ts) >= 0.25:
-            self._last_power_poll_ts = now_ts
-            self._sync_power_status(initial=False)
-
         # Smoothly glide ambient album-art glow colors across song changes
+        glow_updated = False
         if self._glow_lerp_active:
-            self._glow_c1 = _lerp_qcolor(self._glow_c1, self._target_glow_c1, 0.18)
-            self._glow_c2 = _lerp_qcolor(self._glow_c2, self._target_glow_c2, 0.18)
+            glow_updated = True
+            self._glow_c1 = _lerp_qcolor(self._glow_c1, self._target_glow_c1, 0.14)
+            self._glow_c2 = _lerp_qcolor(self._glow_c2, self._target_glow_c2, 0.14)
             diff1 = abs(self._glow_c1.red() - self._target_glow_c1.red()) + abs(self._glow_c1.green() - self._target_glow_c1.green()) + abs(self._glow_c1.blue() - self._target_glow_c1.blue())
             diff2 = abs(self._glow_c2.red() - self._target_glow_c2.red()) + abs(self._glow_c2.green() - self._target_glow_c2.green()) + abs(self._glow_c2.blue() - self._target_glow_c2.blue())
             if diff1 <= 4 and diff2 <= 4:
@@ -4529,19 +4537,21 @@ class AppleDynamicNotch(QWidget):
                 self._glow_lerp_active = False
             self._apply_ambient_glow_colors(self._glow_c1, self._glow_c2)
 
-        # Breathe glow on active Mic/Cam privacy LEDs
+        # Breathe glow ONLY on visible Mic/Cam privacy LEDs
         if self._mic_apps or self._cam_apps:
-            self.c_privacy_widget.update()
-            self.exp_privacy_widget.update()
+            if self.current_state == self.STATE_EXPANDED:
+                self.exp_privacy_widget.update()
+            elif self.c_privacy_widget.isVisibleTo(self):
+                self.c_privacy_widget.update()
 
-        # Refresh animated border lights (converging from left & right to mid)
-        self.update()
+        # Repaint top-level translucent HWND only when background glass/glow is actively animating
+        if glow_updated or self._song_wave_active:
+            self.update()
 
     def _sync_privacy_status(self, mic_apps=None, cam_apps=None):
-        if mic_apps is None or cam_apps is None:
-            mic_apps, cam_apps = PrivacyMonitor.get_active_status()
-        self._mic_apps = list(mic_apps or [])
-        self._cam_apps = list(cam_apps or [])
+        if mic_apps is not None and cam_apps is not None:
+            self._mic_apps = list(mic_apps or [])
+            self._cam_apps = list(cam_apps or [])
         show_priv = getattr(self, "_pill_vis", {}).get("privacy", True)
         changed, n_priv = self.c_privacy_widget.set_status(
             self._mic_apps if show_priv else [],
@@ -4558,8 +4568,7 @@ class AppleDynamicNotch(QWidget):
             if self.current_state == self.STATE_COLLAPSED and (cw, ch) != (self._current_size.width(), self._current_size.height()):
                 self.transition_to(cw, ch, self.COLLAPSED_RADIUS, self.STATE_COLLAPSED, 0)
 
-    def _sync_power_status(self, initial=False):
-        is_plugged, pct, rem_sec = SystemPower.get_detailed_status()
+    def _on_telemetry_power(self, is_plugged, pct, rem_sec, initial=False):
         self.c_battery_widget.set_status(is_plugged, pct)
         self.exp_battery_widget.set_status(is_plugged, pct)
         rem_txt = SystemPower.format_remaining(rem_sec)
@@ -4574,17 +4583,24 @@ class AppleDynamicNotch(QWidget):
 
         prev_ac = self.last_ac_status
         self.last_ac_status = is_plugged
-        if (
-            not initial
-            and prev_ac is not None
-            and is_plugged != prev_ac
-        ):
+        if not initial and prev_ac is not None and is_plugged != prev_ac:
             if is_plugged:
                 for fw in (getattr(self, "c_face_widget", None), getattr(self, "exp_face_widget", None)):
                     if fw is not None:
                         fw.trigger_delight()
             if time.time() >= getattr(self, "_hud_ready_at", 0.0) and self.current_state != self.STATE_EXPANDED:
                 self.show_hardware_hud("charging" if is_plugged else "battery", pct)
+
+    def _on_telemetry_metrics(self, mic_apps, cam_apps, up_bps, down_bps, night_on, dnd_on):
+        self._sync_privacy_status(mic_apps, cam_apps)
+        if hasattr(self, "c_net_lbl"):
+            self.c_net_lbl.setText(
+                f"↑{NetworkSpeedTracker.format_compact(up_bps)} ↓{NetworkSpeedTracker.format_compact(down_bps)}"
+            )
+        self._sync_quick_tools_state(night_on=night_on, dnd_on=dnd_on)
+
+    def _sync_power_status(self, initial=False):
+        self._on_telemetry_power(*SystemPower.get_detailed_status(), initial=initial)
 
     def update_system_stats(self, initial=False):
         qnow = QTime.currentTime()
@@ -4593,16 +4609,6 @@ class AppleDynamicNotch(QWidget):
         else:
             now_str = qnow.toString("h:mm") + ("a" if qnow.hour() < 12 else "p")
         self.c_clock_widget.set_time(now_str)
-
-        self._last_power_poll_ts = time.time()
-        self._sync_power_status(initial=initial)
-        self._sync_privacy_status()
-
-        if hasattr(self, "c_net_lbl") and hasattr(self, "net_speed"):
-            up_bps, down_bps = self.net_speed.sample()
-            self.c_net_lbl.setText(
-                f"↑{NetworkSpeedTracker.format_compact(up_bps)} ↓{NetworkSpeedTracker.format_compact(down_bps)}"
-            )
 
         if self.active_island_mode == 2 and not self.c_vol_slider.isSliderDown():
             vol = self.audio.get_volume()
@@ -4613,15 +4619,38 @@ class AppleDynamicNotch(QWidget):
 
         # Frequent automatic network/radio sync while Controls panel is visible
         if self.active_island_mode == 2 and self.current_state == self.STATE_EXPANDED:
-            self._sync_quick_tools_state()
             self._net_tick = getattr(self, "_net_tick", 0) + 1
             if self._net_tick >= 2:
                 self._net_tick = 0
                 self.network.refresh_async()
 
     # ==========================================
-    # ANIMATIONS & STATE TRANSITIONS (Symmetric Centered Spring)
+    # ANIMATIONS & STATE TRANSITIONS (Silky 60 FPS Spring)
     # ==========================================
+    def _on_transition_finished(self):
+        if self.current_state == self.STATE_COLLAPSED:
+            self.expanded_view.clearMask()
+            self.expanded_view.hide()
+            self.hud_view.hide()
+            self.collapsed_view.show()
+            cw, ch = self._collapsed_target_size()
+            self._set_pill_mask(cw, ch)
+        elif self.current_state == self.STATE_HUD:
+            self.expanded_view.clearMask()
+            self.expanded_view.hide()
+            self.collapsed_view.hide()
+            self.hud_view.show()
+            self._set_pill_mask(self.HUD_W, self.HUD_H)
+        else:
+            self.collapsed_view.hide()
+            self.hud_view.hide()
+            if hasattr(self, "_target_stack_h") and hasattr(self, "_target_exp_h"):
+                self.island_stack.setFixedHeight(self._target_stack_h)
+                self.expanded_view.setFixedSize(self.EXPANDED_W, self._target_exp_h)
+            self.expanded_view.clearMask()
+            self.expanded_view.show()
+            self._set_pill_mask(self._current_size.width(), self._current_size.height())
+
     def transition_to(self, target_w, target_h, target_radius, state, view_mode):
         if self.current_state == state and self._current_size.width() == target_w and self._current_size.height() == target_h:
             return
@@ -4631,12 +4660,13 @@ class AppleDynamicNotch(QWidget):
         self._target_radius = target_radius
         self._anim_start_w = self._current_size.width()
         self._anim_end_w = target_w
+        self._anim_start_h = self._current_size.height()
+        self._anim_end_h = target_h
         self._anim_start_radius = self._current_radius
 
-        if hasattr(self, "anim") and self.anim.state() == QPropertyAnimation.State.Running:
-            self.anim.stop()
+        if self._size_anim.state() == QPropertyAnimation.State.Running:
+            self._size_anim.stop()
 
-        # Pre-widen mask once on expand/HUD/collapsed-resize so hit-test covers target bounds without resize flicker
         if state in (self.STATE_EXPANDED, self.STATE_HUD) or (prev_state == self.STATE_COLLAPSED and state == self.STATE_COLLAPSED):
             self._set_pill_mask(max(target_w, self._current_size.width()), max(target_h, self._current_size.height()))
 
@@ -4669,39 +4699,18 @@ class AppleDynamicNotch(QWidget):
                 self.expanded_view.show()
                 self.collapsed_view.hide()
 
-        # Silky smooth spring animation over fixed static canvas
         if state == self.STATE_HUD or prev_state == self.STATE_HUD:
+            duration = 175
+        elif prev_state == self.STATE_EXPANDED and state == self.STATE_EXPANDED:
             duration = 185
         else:
-            duration = 230 if state == self.STATE_EXPANDED else 200
-        easing = QEasingCurve.Type.OutQuart
+            duration = 240 if state == self.STATE_EXPANDED else 195
 
-        self.anim = QPropertyAnimation(self, b"notch_size")
-        self.anim.setDuration(duration)
-        self.anim.setStartValue(QSize(self._current_size))
-        self.anim.setEndValue(QSize(target_w, target_h))
-        self.anim.setEasingCurve(easing)
-
-        def on_anim_finished():
-            if self.current_state == self.STATE_COLLAPSED:
-                self.expanded_view.hide()
-                self.hud_view.hide()
-                self.collapsed_view.show()
-                cw, ch = self._collapsed_target_size()
-                self._set_pill_mask(cw, ch)
-            elif self.current_state == self.STATE_HUD:
-                self.expanded_view.hide()
-                self.collapsed_view.hide()
-                self.hud_view.show()
-                self._set_pill_mask(self.HUD_W, self.HUD_H)
-            else:
-                self.collapsed_view.hide()
-                self.hud_view.hide()
-                self.expanded_view.show()
-                self._set_pill_mask(self._current_size.width(), self._current_size.height())
-
-        self.anim.finished.connect(on_anim_finished)
-        self.anim.start()
+        self._size_anim.setDuration(duration)
+        self._size_anim.setStartValue(QSize(self._current_size))
+        self._size_anim.setEndValue(QSize(target_w, target_h))
+        self._size_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._size_anim.start()
 
     def _is_cursor_inside_notch(self, global_pos=None):
         pos = global_pos if global_pos is not None else QCursor.pos()
@@ -4710,21 +4719,29 @@ class AppleDynamicNotch(QWidget):
             pw = max(self._current_size.width(), self.EXPANDED_W)
             target_h, _ = self._expanded_target_heights()
             ph = max(self._current_size.height(), target_h)
+            pad_x, pad_b = 6, 16
         elif self.current_state == self.STATE_HUD:
             pw = max(self._current_size.width(), self.HUD_W)
             ph = max(self._current_size.height(), self.HUD_H)
+            pad_x, pad_b = 4, 12
         else:
             cw, ch = self._collapsed_target_size()
             pw = max(self._current_size.width(), cw)
             ph = max(self._current_size.height(), ch)
+            pad_x, pad_b = 4, 12
         px = (self.width() - pw) // 2
-        return QRect(px - 4, -8, pw + 8, ph + 12).contains(local_pos)
+        return QRect(px - pad_x, -10, pw + (pad_x * 2), ph + pad_b).contains(local_pos)
 
     def _sync_auto_collapse(self, cursor_pos=None):
         if self.current_state != self.STATE_EXPANDED or self.is_pinned:
             self._outside_since = None
             return
         now = time.time()
+        # Allow open animation & hover settle grace to finish cleanly before auto-collapsing
+        if self._size_anim.state() == QPropertyAnimation.State.Running or now < getattr(self, "_hover_open_grace_until", 0.0):
+            self._outside_since = None
+            return
+
         app_dragging = False
         for sl in getattr(self, "_app_vol_sliders", []):
             try:
@@ -4733,11 +4750,13 @@ class AppleDynamicNotch(QWidget):
                     break
             except RuntimeError:
                 pass
+        typing_search = bool(hasattr(self, "clip_search_input") and self.clip_search_input.hasFocus())
         dragging = (
             self.c_bright_slider.isSliderDown()
             or self.c_vol_slider.isSliderDown()
             or getattr(self.m_progress_widget, "_dragging", False)
             or app_dragging
+            or typing_search
         )
         if dragging:
             self._outside_since = None
@@ -4774,8 +4793,10 @@ class AppleDynamicNotch(QWidget):
             self.hud_view.hide()
         if not by_hover and not self._is_cursor_inside_notch():
             self._programmatic_open_until = time.time() + 2.0
+            self._hover_open_grace_until = 0.0
         else:
             self._programmatic_open_until = 0.0
+            self._hover_open_grace_until = time.time() + 0.36
         target_h, stack_h = self._expanded_target_heights()
         if self.active_island_mode == 4 and hasattr(self, "audio_apps_layout"):
             self.audio.refresh_audio_hub_async()
@@ -5113,6 +5134,8 @@ class DynamicNotchApp:
                 pass
         if hasattr(self, "ipc"):
             self.ipc.cleanup()
+        if hasattr(self.notch, "telemetry") and hasattr(self.notch.telemetry, "stop"):
+            self.notch.telemetry.stop()
         self.notch.hotkey_svc.cleanup()
         if hasattr(self.notch, "audio") and hasattr(self.notch.audio, "cleanup"):
             self.notch.audio.cleanup()

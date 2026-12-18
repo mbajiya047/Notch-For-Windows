@@ -7,7 +7,7 @@ import winreg
 from multiprocessing.connection import Client, Listener
 
 import psutil
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
 
 class SingleInstanceBridge(QObject):
@@ -282,3 +282,111 @@ class QuickToolsController:
             return new_dnd
         except OSError:
             return cur_dnd
+
+
+class PrivacyMonitor:
+    """Detects active Windows microphone and webcam access via CapabilityAccessManager ConsentStore."""
+
+    _SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{}"
+
+    @staticmethod
+    def _format_app_name(raw_key, is_nonpackaged=False):
+        if is_nonpackaged:
+            name = os.path.basename(raw_key.replace("#", "\\"))
+            return name[:-4] if name.lower().endswith(".exe") else name
+        base = raw_key.split("_")[0]
+        return base.split(".")[-1] if "." in base else base
+
+    @staticmethod
+    def _is_entry_active(parent_key, sub_name):
+        with winreg.OpenKey(parent_key, sub_name) as ak:
+            try:
+                start, _ = winreg.QueryValueEx(ak, "LastUsedTimeStart")
+                stop, _ = winreg.QueryValueEx(ak, "LastUsedTimeStop")
+                return bool(start and stop == 0)
+            except FileNotFoundError:
+                return False
+
+    @classmethod
+    def _scan_capability(cls, cap_name):
+        apps = []
+        subpath = cls._SUBKEY.format(cap_name)
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(root, subpath) as key:
+                    n_sub, _, _ = winreg.QueryInfoKey(key)
+                    for i in range(n_sub):
+                        sub_name = winreg.EnumKey(key, i)
+                        if sub_name == "NonPackaged":
+                            with winreg.OpenKey(key, sub_name) as np_key:
+                                n_np, _, _ = winreg.QueryInfoKey(np_key)
+                                for j in range(n_np):
+                                    app_key = winreg.EnumKey(np_key, j)
+                                    if cls._is_entry_active(np_key, app_key):
+                                        app = cls._format_app_name(app_key, is_nonpackaged=True)
+                                        if app and app not in apps:
+                                            apps.append(app)
+                        elif cls._is_entry_active(key, sub_name):
+                            app = cls._format_app_name(sub_name, is_nonpackaged=False)
+                            if app and app not in apps:
+                                apps.append(app)
+            except OSError:
+                pass
+        return apps
+
+    @classmethod
+    def get_active_status(cls):
+        try:
+            return cls._scan_capability("microphone"), cls._scan_capability("webcam")
+        except Exception:
+            return [], []
+
+
+class SystemTelemetryWorker(QThread):
+    """Samples Power, Registry Privacy LEDs, Night Light/DND, and Network Speed off the GUI thread."""
+
+    power_updated = pyqtSignal(bool, int, object)  # is_plugged, pct, rem_sec
+    metrics_updated = pyqtSignal(list, list, float, float, bool, bool)  # mic, cam, up_bps, down_bps, night, dnd
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._running = True
+        self._cond = threading.Condition()
+        self._force_metrics = True
+
+    def refresh_now(self):
+        with self._cond:
+            self._force_metrics = True
+            self._cond.notify_all()
+
+    def run(self):
+        net_tracker = NetworkSpeedTracker()
+        last_power = None
+        tick = 0
+        while self._running:
+            plugged, pct, rem_sec = SystemPower.get_detailed_status()
+            cur_power = (plugged, pct, rem_sec)
+            if cur_power != last_power:
+                last_power = cur_power
+                self.power_updated.emit(plugged, pct, rem_sec)
+
+            if self._force_metrics or (tick % 4) == 0:
+                self._force_metrics = False
+                mic_apps, cam_apps = PrivacyMonitor.get_active_status()
+                up_bps, down_bps = net_tracker.sample()
+                night_on = QuickToolsController.is_night_light_enabled()
+                dnd_on = QuickToolsController.is_dnd_enabled()
+                self.metrics_updated.emit(mic_apps, cam_apps, up_bps, down_bps, night_on, dnd_on)
+
+            tick += 1
+            with self._cond:
+                if not self._running:
+                    break
+                self._cond.wait(timeout=0.25)
+
+    def stop(self):
+        self._running = False
+        with self._cond:
+            self._cond.notify_all()
+        self.wait(1200)
+

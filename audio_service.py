@@ -75,6 +75,72 @@ def send_win32_key(vk):
     except Exception as e:
         print(f"Error triggering key {vk}: {e}")
 
+class PeakMeterWorker(QThread):
+    """Samples WASAPI audio peaks on a dedicated COM thread so UI animations never stall."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.latest_peak = 0.0
+        self._running = True
+        self._force_refresh = False
+        self._enumerator = None
+        self._meters = []
+        self._last_refresh = 0.0
+
+    def request_refresh(self):
+        self._force_refresh = True
+
+    def _scan_meters(self):
+        meters = []
+        try:
+            if self._enumerator is None:
+                self._enumerator = AudioUtilities.GetDeviceEnumerator()
+            col = self._enumerator.EnumAudioEndpoints(0, 1)  # eRender, DEVICE_STATE_ACTIVE
+            cnt = col.GetCount()
+            for idx in range(cnt):
+                try:
+                    dev = col.Item(idx)
+                    iface = dev.Activate(IAudioMeterInformation._iid_, 7, None)
+                    meters.append(iface.QueryInterface(IAudioMeterInformation))
+                except Exception:
+                    pass
+        except Exception:
+            self._enumerator = None
+        self._meters = meters
+        self._last_refresh = time.monotonic()
+        self._force_refresh = False
+
+    def run(self):
+        comtypes.CoInitialize()
+        try:
+            self._scan_meters()
+            while self._running:
+                now = time.monotonic()
+                if self._force_refresh or (now - self._last_refresh) > 3.5:
+                    self._scan_meters()
+                best = 0.0
+                err = False
+                for m in self._meters:
+                    try:
+                        val = float(m.GetPeakValue())
+                        if val > best:
+                            best = val
+                    except Exception:
+                        err = True
+                self.latest_peak = best
+                if err:
+                    self._force_refresh = True
+                time.sleep(0.022)
+        finally:
+            self._meters = []
+            self._enumerator = None
+            comtypes.CoUninitialize()
+
+    def stop(self):
+        self._running = False
+        self.wait(1000)
+
+
 class AudioController(QObject):
     volume_changed = pyqtSignal(int, bool) # volume_percent, is_muted
     audio_hub_updated = pyqtSignal(list, list) # devices, apps
@@ -83,23 +149,24 @@ class AudioController(QObject):
     def __init__(self):
         super().__init__()
         self.endpoint = None
-        self.peak_meter = None
         self._endpoint_id = None
-        self._peak_meters = []
-        self._enumerator = None
-        self._last_meter_refresh = 0.0
+        self._cached_vol = 50
+        self._cached_muted = False
         self._cb = None
         self._hub_worker = AudioHubWorker()
         self._hub_worker.hub_updated.connect(self.audio_hub_updated.emit)
         self._hub_worker.default_switched.connect(self._on_default_device_switched)
         self._lyrics_worker = LyricsWorker()
         self._lyrics_worker.lyrics_ready.connect(self.lyrics_updated.emit)
+        self._peak_worker = PeakMeterWorker()
         self.init_pycaw()
+        self._peak_worker.start()
 
     def _on_default_device_switched(self):
         self._endpoint_id = None
-        self._enumerator = None
-        self._refresh_peak_meters()
+        self._bind_default_endpoint()
+        if hasattr(self, "_peak_worker"):
+            self._peak_worker.request_refresh()
 
     def _bind_default_endpoint(self):
         """Binds (or re-binds on device connect/disconnect) the default playback volume endpoint."""
@@ -119,47 +186,26 @@ class AudioController(QObject):
                     print(f"RegisterControlChangeNotify warning: {ex}")
             else:
                 self.endpoint = None
-            if hasattr(device, "_dev") and device._dev:
-                meter = device._dev.Activate(IAudioMeterInformation._iid_, 7, None)
-                self.peak_meter = meter.QueryInterface(IAudioMeterInformation)
-            else:
-                self.peak_meter = None
             if self.endpoint is not None:
-                self._on_notify(self.get_volume(), self.get_mute())
+                try:
+                    self._cached_vol = int(round(self.endpoint.GetMasterVolumeLevelScalar() * 100))
+                    self._cached_muted = bool(self.endpoint.GetMute())
+                except Exception:
+                    pass
+                self._on_notify(self._cached_vol, self._cached_muted)
         except Exception as e:
             print(f"Pycaw bind warning: {e}")
             self.endpoint = None
-            self.peak_meter = None
             self._endpoint_id = None
 
-    def _refresh_peak_meters(self):
-        meters = []
-        try:
-            if self._enumerator is None:
-                self._enumerator = AudioUtilities.GetDeviceEnumerator()
-            self._bind_default_endpoint()
-            col = self._enumerator.EnumAudioEndpoints(0, 1)  # eRender, DEVICE_STATE_ACTIVE
-            cnt = col.GetCount()
-            for idx in range(cnt):
-                try:
-                    dev = col.Item(idx)
-                    iface = dev.Activate(IAudioMeterInformation._iid_, 7, None)
-                    meters.append(iface.QueryInterface(IAudioMeterInformation))
-                except Exception:
-                    pass
-        except Exception:
-            self._enumerator = None
-        if not meters and self.peak_meter is not None:
-            meters = [self.peak_meter]
-        self._peak_meters = meters
-        self._last_meter_refresh = time.time()
-
     def init_pycaw(self):
-        self._refresh_peak_meters()
+        self._bind_default_endpoint()
 
     def _on_notify(self, vol, is_muted):
+        self._cached_vol = int(vol)
+        self._cached_muted = bool(is_muted)
         try:
-            self.volume_changed.emit(vol, is_muted)
+            self.volume_changed.emit(self._cached_vol, self._cached_muted)
         except Exception:
             pass
 
@@ -173,53 +219,31 @@ class AudioController(QObject):
 
     def cleanup(self):
         self._unregister_callback()
+        if hasattr(self, "_peak_worker") and self._peak_worker.isRunning():
+            self._peak_worker.stop()
         if hasattr(self, "_hub_worker") and self._hub_worker.isRunning():
             self._hub_worker.stop()
         if hasattr(self, "_lyrics_worker") and self._lyrics_worker.isRunning():
             self._lyrics_worker.stop()
 
     def get_peak_value(self):
-        # Fast cached read across ALL active render endpoints (Speakers + Bluetooth + USB)
-        now = time.time()
-        if (now - self._last_meter_refresh) > 3.0:
-            self._refresh_peak_meters()
-        best = 0.0
-        needs_refresh = False
-        for meter in self._peak_meters:
-            try:
-                val = float(meter.GetPeakValue())
-                if val > best:
-                    best = val
-            except Exception:
-                needs_refresh = True
-        if needs_refresh:
-            self._refresh_peak_meters()
-        return best
+        return float(getattr(self._peak_worker, "latest_peak", 0.0))
 
     def get_volume(self):
-        if self.endpoint:
-            try:
-                scalar = self.endpoint.GetMasterVolumeLevelScalar()
-                return int(round(scalar * 100))
-            except Exception:
-                pass
-        return 50
+        return int(getattr(self, "_cached_vol", 50))
 
     def get_mute(self):
-        if self.endpoint:
-            try:
-                return bool(self.endpoint.GetMute())
-            except Exception:
-                pass
-        return False
+        return bool(getattr(self, "_cached_muted", False))
 
     def set_volume(self, percent):
-        percent = max(0, min(100, percent))
+        percent = max(0, min(100, int(percent)))
+        self._cached_vol = percent
         if self.endpoint:
             try:
                 self.endpoint.SetMasterVolumeLevelScalar(percent / 100.0, None)
-                if percent > 0 and self.endpoint.GetMute():
+                if percent > 0 and self._cached_muted:
                     self.endpoint.SetMute(False, None)
+                    self._cached_muted = False
                 self.volume_changed.emit(percent, False)
                 return True
             except Exception as e:
@@ -227,11 +251,11 @@ class AudioController(QObject):
         return False
 
     def set_mute(self, is_muted):
+        self._cached_muted = bool(is_muted)
         if self.endpoint:
             try:
-                self.endpoint.SetMute(is_muted, None)
-                vol = self.get_volume()
-                self.volume_changed.emit(vol, is_muted)
+                self.endpoint.SetMute(self._cached_muted, None)
+                self.volume_changed.emit(self._cached_vol, self._cached_muted)
                 return True
             except Exception:
                 pass

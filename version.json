@@ -1,7 +1,7 @@
 {
-  "version": "1.3.0",
+  "version": "1.3.1",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "582f8c9e78d4356665fdbe4f60ce891cd9e864e0ca77d60cee8ec66892ed4fde",
-  "notes": "Focus Timer & Stopwatch, Drag-and-Drop File Shelf, Snip/Lock/Night Light/DND + Net Speed, Single-Instance, Display Sync & 12h Clock"
+  "sha256": "26e4b33de6dd09780ee7f1e7de1628983602e6190f5179661e1ad04d84049143",
+  "notes": "Silky 60 FPS animations, async COM/registry workers, tear-free mode height morphing & reliable hover settle"
 }
