@@ -119,26 +119,42 @@ def add_clipboard_item(content, content_type="text"):
     purge_clipboard()
     return item_id
 
-def get_clipboard_items(search_query=None, limit=50):
+def get_clipboard_items(search_query=None, content_type=None, limit=50):
     conn = get_connection()
     c = conn.cursor()
+    clauses = []
+    params = []
+    if content_type and str(content_type).lower() != "all":
+        clauses.append("LOWER(content_type) = ?")
+        params.append(str(content_type).lower())
     if search_query and search_query.strip():
-        query = f"%{search_query.strip()}%"
-        c.execute("""
-            SELECT * FROM clipboard_history
-            WHERE content LIKE ?
-            ORDER BY is_pinned DESC, id DESC
-            LIMIT ?
-        """, (query, limit))
-    else:
-        c.execute("""
-            SELECT * FROM clipboard_history
-            ORDER BY is_pinned DESC, id DESC
-            LIMIT ?
-        """, (limit,))
+        clauses.append("content LIKE ?")
+        params.append(f"%{search_query.strip()}%")
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(limit)
+    c.execute(f"""
+        SELECT * FROM clipboard_history
+        {where_sql}
+        ORDER BY is_pinned DESC, id DESC
+        LIMIT ?
+    """, tuple(params))
     rows = c.fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+def toggle_pin_clipboard(item_id):
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("UPDATE clipboard_history SET is_pinned = 1 - is_pinned WHERE id = ?", (item_id,))
+    conn.commit()
+    conn.close()
+
+def delete_clipboard_item(item_id):
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("DELETE FROM clipboard_history WHERE id = ?", (item_id,))
+    conn.commit()
+    conn.close()
 
 def clear_clipboard_history():
     conn = get_connection()

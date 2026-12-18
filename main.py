@@ -24,7 +24,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton,
     QHBoxLayout, QVBoxLayout, QStackedWidget, QSystemTrayIcon,
-    QMenu, QFrame
+    QMenu, QFrame, QLineEdit, QScrollArea
 )
 
 # Add current directory to path for clean modular imports
@@ -2737,7 +2737,7 @@ class AppleDynamicNotch(QWidget):
         if hasattr(self, "settings_btn"):
             self.settings_btn.set_active(mode_idx == 3)
 
-        is_tall = mode_idx in (2, 3)
+        is_tall = mode_idx in (1, 2, 3)
         target_h = self.EXPANDED_CONTROLS_H if is_tall else self.EXPANDED_H
         self.island_stack.setFixedHeight(108 if is_tall else 50)
         self.expanded_view.setFixedSize(self.EXPANDED_W, target_h)
@@ -2747,7 +2747,9 @@ class AppleDynamicNotch(QWidget):
                 self.STATE_EXPANDED, 1
             )
 
-        if mode_idx == 2:
+        if mode_idx == 1 and hasattr(self, "clip_list_layout"):
+            self.update_clipboard_island_view()
+        elif mode_idx == 2:
             vol = self.audio.get_volume()
             if not self.c_vol_slider.isSliderDown():
                 self.c_vol_slider.blockSignals(True)
@@ -2858,69 +2860,239 @@ class AppleDynamicNotch(QWidget):
         self.media_worker.seek_to(int(round(target_f)))
 
     # ==========================================
-    # ISLAND MODE 1: CLIPBOARD ISLAND
+    # ISLAND MODE 1: SMARTER CLIPS ISLAND
     # ==========================================
+    def _activate_clip_search(self, event):
+        win = self.window()
+        if win is not None:
+            win.activateWindow()
+            win.raise_()
+        QLineEdit.mousePressEvent(self.clip_search_input, event)
+
+    def _style_clip_filter_btn(self, btn, active):
+        if active:
+            btn.setStyleSheet("""
+                QPushButton {
+                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284C7, stop:1 #0EA5E9);
+                    color: #FFFFFF; border: 1px solid rgba(186, 230, 253, 215); border-radius: 10px;
+                    font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 9.5px; font-weight: 700;
+                    padding: 0 6px;
+                }
+            """)
+        else:
+            btn.setStyleSheet("""
+                QPushButton {
+                    background: rgba(24, 38, 66, 175); color: #CBD5E1;
+                    border: 1px solid rgba(56, 189, 248, 65); border-radius: 10px;
+                    font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 9.5px; font-weight: 600;
+                    padding: 0 6px;
+                }
+                QPushButton:hover { background: rgba(38, 64, 110, 210); color: #FFFFFF; border-color: rgba(186, 230, 253, 155); }
+            """)
+
+    def _set_clip_filter(self, filter_type):
+        self.clip_filter_type = filter_type
+        for key, btn in self.clip_filter_btns.items():
+            self._style_clip_filter_btn(btn, key == filter_type)
+        self.update_clipboard_island_view()
+
     def setup_clipboard_island(self):
+        self.clip_filter_type = "all"
+        self.clip_filter_btns = {}
+
         page = QWidget()
-        layout = QHBoxLayout(page)
-        layout.setContentsMargins(4, 2, 4, 2)
-        layout.setSpacing(8)
+        root = QVBoxLayout(page)
+        root.setContentsMargins(2, 2, 2, 2)
+        root.setSpacing(4)
 
-        self.clip_type_badge = AppleVectorIconWidget("doc", size=18, color=QColor(161, 161, 170))
-        layout.addWidget(self.clip_type_badge)
+        # Top Search + Type Filter Pills + Clear Unpinned Row
+        bar = QHBoxLayout()
+        bar.setSpacing(4)
 
-        # Snippet Info
-        clip_info = QVBoxLayout()
-        clip_info.setSpacing(2)
-        self.clip_snippet_lbl = QLabel("No clipboard history yet (Ctrl+C to copy)")
-        self.clip_snippet_lbl.setStyleSheet("color: #FFFFFF; font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; font-weight: 700; font-size: 12px;")
-        self.clip_meta_lbl = QLabel("Press Ctrl+C to capture text, URLs, or code")
-        self.clip_meta_lbl.setStyleSheet("color: #E4E4E7; font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-weight: 600; font-size: 10.5px;")
-        clip_info.addWidget(self.clip_snippet_lbl)
-        clip_info.addWidget(self.clip_meta_lbl)
-        layout.addLayout(clip_info, stretch=1)
-
-        # Quick Actions
-        actions = QHBoxLayout()
-        actions.setSpacing(5)
-
-        self.copy_again_btn = QPushButton("Copy")
-        self.copy_again_btn.setFixedHeight(23)
-        self.copy_again_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.copy_again_btn.setStyleSheet("""
-            QPushButton { background: #6366F1; color: #FFF; border: none; border-radius: 11px; font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; font-size: 10.5px; font-weight: 700; padding: 0 10px; }
-            QPushButton:hover { background: #4F46E5; }
+        self.clip_search_input = QLineEdit()
+        self.clip_search_input.setPlaceholderText("Search clips...")
+        self.clip_search_input.setClearButtonEnabled(True)
+        self.clip_search_input.setFixedHeight(22)
+        self.clip_search_input.mousePressEvent = self._activate_clip_search
+        self.clip_search_input.setStyleSheet("""
+            QLineEdit {
+                background: rgba(16, 28, 52, 200); color: #F8FAFC;
+                border: 1px solid rgba(56, 189, 248, 85); border-radius: 11px;
+                font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10.5px; font-weight: 600;
+                padding: 0 8px;
+            }
+            QLineEdit:focus { border: 1px solid #38BDF8; background: rgba(20, 36, 68, 225); }
         """)
-        self.copy_again_btn.clicked.connect(self.copy_latest_clip)
-        actions.addWidget(self.copy_again_btn)
+        self.clip_search_input.textChanged.connect(lambda _t: self.update_clipboard_island_view())
+        bar.addWidget(self.clip_search_input, stretch=1)
 
-        layout.addLayout(actions)
+        for key, label, bw in (("all", "All", 32), ("text", "Text", 36), ("url", "URL", 34), ("code", "Code", 40)):
+            f_btn = QPushButton(label)
+            f_btn.setFixedSize(bw, 21)
+            f_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            f_btn.clicked.connect(lambda _c, k=key: self._set_clip_filter(k))
+            self._style_clip_filter_btn(f_btn, key == self.clip_filter_type)
+            self.clip_filter_btns[key] = f_btn
+            bar.addWidget(f_btn)
+
+        self.clip_quick_clear_btn = QPushButton("Clear")
+        self.clip_quick_clear_btn.setFixedSize(40, 21)
+        self.clip_quick_clear_btn.setToolTip("Clear unpinned clips (pinned items stay saved)")
+        self.clip_quick_clear_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.clip_quick_clear_btn.setStyleSheet("""
+            QPushButton {
+                background: rgba(127, 29, 29, 110); color: #FECACA;
+                border: 1px solid rgba(248, 113, 113, 95); border-radius: 10px;
+                font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 9.5px; font-weight: 700;
+            }
+            QPushButton:hover { background: rgba(220, 38, 38, 185); color: #FFFFFF; }
+        """)
+        self.clip_quick_clear_btn.clicked.connect(self.on_clear_clips_clicked)
+        bar.addWidget(self.clip_quick_clear_btn)
+        root.addLayout(bar)
+
+        # Scrollable Clips List (fits 3 compact cards cleanly inside 78px)
+        self.clip_scroll = QScrollArea()
+        self.clip_scroll.setWidgetResizable(True)
+        self.clip_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.clip_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.clip_scroll.setFixedHeight(78)
+        self.clip_scroll.setStyleSheet("""
+            QScrollArea { background: transparent; border: none; }
+            QScrollArea > QWidget > QWidget { background: transparent; }
+            QScrollBar:vertical { background: transparent; width: 4px; margin: 1px 0; }
+            QScrollBar::handle:vertical { background: rgba(125, 211, 252, 110); border-radius: 2px; min-height: 16px; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+        """)
+
+        self.clip_list_host = QWidget()
+        self.clip_list_layout = QVBoxLayout(self.clip_list_host)
+        self.clip_list_layout.setContentsMargins(0, 0, 2, 0)
+        self.clip_list_layout.setSpacing(3)
+        self.clip_scroll.setWidget(self.clip_list_host)
+        root.addWidget(self.clip_scroll)
+
         self.island_stack.addWidget(page)
         self.update_clipboard_island_view()
 
+    def _build_clip_row(self, item):
+        item_id = item["id"]
+        content = item["content"]
+        ctype = (item.get("content_type") or "text").lower()
+        is_pinned = bool(item.get("is_pinned", 0))
+        preview = " ".join(content.splitlines()).strip()
+        if len(preview) > 46:
+            preview = preview[:43] + "..."
+
+        row = QFrame()
+        row.setFixedHeight(24)
+        border_col = "rgba(251, 191, 36, 155)" if is_pinned else "rgba(56, 189, 248, 55)"
+        bg_col = "rgba(32, 42, 68, 200)" if is_pinned else "rgba(18, 30, 54, 180)"
+        row.setStyleSheet(f"""
+            QFrame {{ background: {bg_col}; border: 1px solid {border_col}; border-radius: 9px; }}
+            QFrame:hover {{ background: rgba(34, 56, 98, 220); border: 1px solid rgba(125, 211, 252, 165); }}
+        """)
+
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(5, 0, 4, 0)
+        rl.setSpacing(5)
+
+        badge_styles = {
+            "url": ("URL", "rgba(14, 165, 233, 75)", "#7DD3FC"),
+            "code": ("CODE", "rgba(139, 92, 246, 80)", "#DDD6FE"),
+            "text": ("TXT", "rgba(100, 116, 139, 75)", "#E2E8F0"),
+        }
+        b_txt, b_bg, b_fg = badge_styles.get(ctype, badge_styles["text"])
+        badge = QLabel(b_txt)
+        badge.setFixedSize(31, 15)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.setStyleSheet(f"background: {b_bg}; color: {b_fg}; border: none; border-radius: 6px; font-size: 8.5px; font-weight: 800;")
+        rl.addWidget(badge)
+
+        copy_btn = QPushButton(preview or "(empty)")
+        copy_btn.setToolTip(content[:500])
+        copy_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        copy_btn.setStyleSheet("""
+            QPushButton {
+                background: transparent; border: none; color: #F8FAFC; text-align: left;
+                font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10.5px; font-weight: 600; padding: 0 2px;
+            }
+            QPushButton:hover { color: #7DD3FC; }
+        """)
+        copy_btn.clicked.connect(lambda _c, txt=content, b=copy_btn, orig=preview: self._copy_clip_row(txt, b, orig))
+        rl.addWidget(copy_btn, stretch=1)
+
+        ago_lbl = QLabel(ClipboardService.format_time_ago(item["created_at"]).replace(" ago", ""))
+        ago_lbl.setStyleSheet("background: transparent; border: none; color: #94A3B8; font-size: 9px; font-weight: 600;")
+        rl.addWidget(ago_lbl)
+
+        pin_btn = QPushButton("★" if is_pinned else "☆")
+        pin_btn.setFixedSize(18, 18)
+        pin_btn.setToolTip("Unpin clip" if is_pinned else "Pin clip to top")
+        pin_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        pin_col = "#FBBF24" if is_pinned else "#94A3B8"
+        pin_btn.setStyleSheet(f"""
+            QPushButton {{ background: transparent; border: none; color: {pin_col}; font-size: 12px; font-weight: 700; padding: 0; }}
+            QPushButton:hover {{ color: #FDE047; }}
+        """)
+        pin_btn.clicked.connect(lambda _c, cid=item_id: self._toggle_clip_pin(cid))
+        rl.addWidget(pin_btn)
+
+        del_btn = QPushButton("×")
+        del_btn.setFixedSize(17, 17)
+        del_btn.setToolTip("Delete clip")
+        del_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        del_btn.setStyleSheet("""
+            QPushButton { background: transparent; border: none; color: #94A3B8; font-size: 13px; font-weight: 700; padding: 0; }
+            QPushButton:hover { color: #F87171; }
+        """)
+        del_btn.clicked.connect(lambda _c, cid=item_id: self._delete_clip_item(cid))
+        rl.addWidget(del_btn)
+        return row
+
+    @staticmethod
+    def _restore_btn_text(btn, text):
+        try:
+            btn.setText(text)
+        except RuntimeError:
+            pass
+
+    def _copy_clip_row(self, text, btn, orig_preview):
+        self.clipboard_svc.copy_text(text)
+        btn.setText("Copied to clipboard!")
+        QTimer.singleShot(850, lambda b=btn, t=orig_preview: self._restore_btn_text(b, t))
+
+    def _toggle_clip_pin(self, item_id):
+        db.toggle_pin_clipboard(item_id)
+        self.update_clipboard_island_view()
+
+    def _delete_clip_item(self, item_id):
+        db.delete_clipboard_item(item_id)
+        self.update_clipboard_island_view()
+
     def update_clipboard_island_view(self):
-        items = db.get_clipboard_items(limit=1)
+        while self.clip_list_layout.count():
+            child = self.clip_list_layout.takeAt(0)
+            if child.widget() is not None:
+                child.widget().deleteLater()
+
+        query = self.clip_search_input.text().strip() if hasattr(self, "clip_search_input") else ""
+        ctype = getattr(self, "clip_filter_type", "all")
+        items = db.get_clipboard_items(search_query=query, content_type=ctype, limit=50)
         if items:
-            it = items[0]
-            preview = it["content"].replace("\n", " ").strip()
-            if len(preview) > 42:
-                preview = preview[:39] + "..."
-            self.clip_snippet_lbl.setText(preview)
-            time_ago = ClipboardService.format_time_ago(it["created_at"])
-            self.clip_meta_lbl.setText(f"{it['content_type'].upper()} • {time_ago}")
+            for it in items:
+                self.clip_list_layout.addWidget(self._build_clip_row(it))
         else:
-            self.clip_snippet_lbl.setText("No clipboard history yet")
-            self.clip_meta_lbl.setText("Copy text with Ctrl+C to capture")
+            msg = "No matching clips found" if (query or ctype != "all") else "Clipboard empty — press Ctrl+C to capture"
+            empty_lbl = QLabel(msg)
+            empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty_lbl.setFixedHeight(64)
+            empty_lbl.setStyleSheet("color: #94A3B8; font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10.5px; font-weight: 600;")
+            self.clip_list_layout.addWidget(empty_lbl)
+        self.clip_list_layout.addStretch()
 
     def on_clipboard_item_added(self, item):
         self.update_clipboard_island_view()
-
-    def copy_latest_clip(self):
-        items = db.get_clipboard_items(limit=1)
-        if items:
-            self.clipboard_svc.copy_text(items[0]["content"])
-            self.copy_again_btn.setText("Copied!")
-            QTimer.singleShot(1000, lambda: self.copy_again_btn.setText("Copy"))
 
     # ==========================================
     # ISLAND MODE 2: QUICK CONTROLS HUD (Control Center)
@@ -3141,8 +3313,11 @@ class AppleDynamicNotch(QWidget):
     def on_clear_clips_clicked(self):
         db.clear_clipboard_history()
         self.update_clipboard_island_view()
+        if hasattr(self, "clip_quick_clear_btn"):
+            self.clip_quick_clear_btn.setText("Done")
+            QTimer.singleShot(1100, lambda b=self.clip_quick_clear_btn: self._restore_btn_text(b, "Clear"))
         self.s_clear_clips_btn.setText("Cleared!")
-        QTimer.singleShot(1100, lambda: self.s_clear_clips_btn.setText("Clear Clips"))
+        QTimer.singleShot(1100, lambda b=self.s_clear_clips_btn: self._restore_btn_text(b, "Clear Clips"))
 
     def on_update_action_clicked(self):
         if self._update_downloader and self._update_downloader.isRunning():
@@ -3628,7 +3803,7 @@ class AppleDynamicNotch(QWidget):
         local_pos = self.mapFromGlobal(pos)
         if self.current_state == self.STATE_EXPANDED:
             pw = max(self._current_size.width(), self.EXPANDED_W)
-            target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (2, 3) else self.EXPANDED_H
+            target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (1, 2, 3) else self.EXPANDED_H
             ph = max(self._current_size.height(), target_h)
         elif self.current_state == self.STATE_HUD:
             pw = max(self._current_size.width(), self.HUD_W)
@@ -3687,7 +3862,7 @@ class AppleDynamicNotch(QWidget):
             self._programmatic_open_until = time.time() + 2.0
         else:
             self._programmatic_open_until = 0.0
-        target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (2, 3) else self.EXPANDED_H
+        target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (1, 2, 3) else self.EXPANDED_H
         if self.active_island_mode == 2:
             vol = self.audio.get_volume()
             if not self.c_vol_slider.isSliderDown():
@@ -3710,6 +3885,8 @@ class AppleDynamicNotch(QWidget):
     def collapse_to_idle(self):
         if self.is_pinned:
             return
+        if hasattr(self, "clip_search_input") and self.clip_search_input.hasFocus():
+            self.clip_search_input.clearFocus()
         self._outside_since = None
         self._programmatic_open_until = 0.0
         cw, ch = self._collapsed_target_size()

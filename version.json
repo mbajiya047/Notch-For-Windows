@@ -1,7 +1,7 @@
 {
-  "version": "1.1.9",
+  "version": "1.2.0",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "6c13a8719900bf349eef115c890ebf2dcc2b174e86ace6dd3d91841d2cf7b131",
-  "notes": "Album-Art Color Adaptive Glow across Dynamic Island halo, waveform, seek bar, play button & song wave"
+  "sha256": "36de7f659dbfcd187cb98230944d2031c7ea47624059aa11b7ac0fdfbd7f2bd8",
+  "notes": "Smarter Clips: scrollable history, live search, All/Text/URL/Code filters, pin-to-top & single-clip delete"
 }
