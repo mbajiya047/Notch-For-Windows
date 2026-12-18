@@ -224,8 +224,8 @@ class AppleFaceCompanionWidget(QWidget):
 
         # 2. Activity state machine
         if self.current_activity == 'idle':
-            self.target_bounce_y = math.sin(now * 2.2) * 0.45
-            self.target_mouth_smile = 1.0 + math.sin(now * 1.4) * 0.12
+            self.target_bounce_y = math.sin(now * 1.5) * 0.34
+            self.target_mouth_smile = 1.0 + math.sin(now * 1.0) * 0.10
             if now >= self.next_action_time:
                 self._pick_next_activity()
         else:
@@ -235,13 +235,13 @@ class AppleFaceCompanionWidget(QWidget):
             else:
                 self._update_current_activity(elapsed)
 
-        # 3. Smooth spring interpolation towards targets
-        self.eye_offset_x += (self.target_offset_x - self.eye_offset_x) * 0.18
-        self.eye_offset_y += (self.target_offset_y - self.eye_offset_y) * 0.18
-        self.mouth_smile += (self.target_mouth_smile - self.mouth_smile) * 0.16
-        self.mouth_open += (self.target_mouth_open - self.mouth_open) * 0.21
-        self.tilt_deg += (self.target_tilt_deg - self.tilt_deg) * 0.15
-        self.bounce_y += (self.target_bounce_y - self.bounce_y) * 0.22
+        # 3. Smooth relaxed spring interpolation towards targets
+        self.eye_offset_x += (self.target_offset_x - self.eye_offset_x) * 0.14
+        self.eye_offset_y += (self.target_offset_y - self.eye_offset_y) * 0.14
+        self.mouth_smile += (self.target_mouth_smile - self.mouth_smile) * 0.13
+        self.mouth_open += (self.target_mouth_open - self.mouth_open) * 0.15
+        self.tilt_deg += (self.target_tilt_deg - self.tilt_deg) * 0.12
+        self.bounce_y += (self.target_bounce_y - self.bounce_y) * 0.16
 
         # 4. Fade micro-accents
         if self.blush_opacity > 0.0:
@@ -347,18 +347,20 @@ class AppleFaceCompanionWidget(QWidget):
             self.target_tilt_deg = math.sin(t * 0.9) * 3.0
             self.target_bounce_y = math.sin(t * 1.5) * 0.6
         elif self.current_activity == 'groove':
-            self.groove_phase += 0.35
+            self.groove_phase += 0.085
             self.mouth_mode = 'sing'
-            self.target_bounce_y = -math.fabs(math.sin(self.groove_phase)) * (1.2 + self.groove_intensity * 2.0)
-            self.target_mouth_open = min(1.0, 0.25 + self.groove_intensity * 0.85 * math.fabs(math.sin(self.groove_phase * 1.2)))
-            self.target_mouth_smile = 1.2 + self.groove_intensity * 0.35
-            self.target_tilt_deg = math.sin(self.groove_phase * 0.5) * 8.0
-            self.target_offset_x = math.sin(self.groove_phase * 0.5) * 1.2
-            self.sparkle_opacity = min(1.0, self.groove_intensity * 1.2)
-            self.music_note_opacity = min(1.0, 0.55 + self.groove_intensity * 0.6)
-            if random.random() < 0.04:
-                self.eye_scale_y_l = 0.12
-                self.eye_scale_y_r = 0.12
+            self.target_bounce_y = -math.fabs(math.sin(self.groove_phase)) * (0.65 + self.groove_intensity * 1.15)
+            self.target_mouth_open = min(0.85, 0.22 + self.groove_intensity * 0.58 * math.fabs(math.sin(self.groove_phase * 1.1)))
+            self.target_mouth_smile = 1.15 + self.groove_intensity * 0.28
+            self.target_tilt_deg = math.sin(self.groove_phase * 0.5) * 4.5
+            self.target_offset_x = math.sin(self.groove_phase * 0.5) * 0.8
+            self.sparkle_opacity = min(1.0, self.groove_intensity * 0.95)
+            self.music_note_opacity = min(1.0, 0.45 + self.groove_intensity * 0.5)
+            blink_t = elapsed % 3.6
+            if blink_t < 0.14:
+                b_scale = math.cos((blink_t / 0.14) * math.pi * 2.0)
+                self.eye_scale_y_l = max(0.10, (b_scale + 1.0) / 2.0)
+                self.eye_scale_y_r = self.eye_scale_y_l
             else:
                 self.eye_scale_y_l = 1.05
                 self.eye_scale_y_r = 1.05
