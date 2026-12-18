@@ -41,36 +41,20 @@ from clipboard_service import ClipboardService
 from hotkey_service import HotkeyService
 import startup_service as startup_service
 from customizer_window import get_theme_qcolors, NotchCustomizerWindow
+from drop_shelf_widget import AppleDropShelfWidget
+from focus_timer_widget import AppleCollapsedTimerBadge, AppleTimerIslandWidget, FocusTimerController
+from system_tools_service import (
+    NetworkSpeedTracker,
+    QuickToolsController,
+    SingleInstanceBridge,
+    SystemPower,
+)
 from updater_service import (
     APP_VERSION,
     UpdateCheckerWorker,
     UpdateDownloadWorker,
     launch_self_replace_and_restart,
 )
-
-# Power status reader
-class SystemPower:
-    class SYSTEM_POWER_STATUS(ctypes.Structure):
-        _fields_ = [
-            ('ACLineStatus', wintypes.BYTE),
-            ('BatteryFlag', wintypes.BYTE),
-            ('BatteryLifePercent', wintypes.BYTE),
-            ('SystemStatusFlag', wintypes.BYTE),
-            ('BatteryLifeTime', wintypes.DWORD),
-            ('BatteryFullLifeTime', wintypes.DWORD),
-        ]
-
-    @classmethod
-    def get_status(cls):
-        try:
-            status = cls.SYSTEM_POWER_STATUS()
-            if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
-                is_plugged = status.ACLineStatus == 1
-                percent = min(100, int(status.BatteryLifePercent))
-                return is_plugged, percent
-        except Exception:
-            pass
-        return False, 100
 
 
 class PrivacyMonitor:
@@ -1181,6 +1165,26 @@ class AppleChipButton(QPushButton):
             p.fillRect(QRectF(3.5, 0.8, 1.8, 8.2), fg)
             p.fillRect(QRectF(7.0, 2.4, 1.8, 6.6), fg)
 
+        elif self.icon_type == 'timer':
+            p.translate(ix, iy - 4.5)
+            p.setPen(QPen(fg, 1.15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QRectF(0.4, 1.2, 7.6, 7.6))
+            p.drawLine(QPointF(3.2, 0.0), QPointF(5.2, 0.0))
+            p.drawLine(QPointF(4.2, 5.0), QPointF(4.2, 2.7))
+            p.drawLine(QPointF(4.2, 5.0), QPointF(6.0, 5.6))
+
+        elif self.icon_type == 'shelf':
+            p.translate(ix, iy - 4.5)
+            p.setPen(QPen(fg, 1.15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawLine(QPointF(4.5, 0.4), QPointF(4.5, 5.6))
+            p.drawLine(QPointF(2.4, 3.6), QPointF(4.5, 5.8))
+            p.drawLine(QPointF(6.6, 3.6), QPointF(4.5, 5.8))
+            p.drawLine(QPointF(0.8, 6.4), QPointF(0.8, 8.2))
+            p.drawLine(QPointF(0.8, 8.2), QPointF(8.2, 8.2))
+            p.drawLine(QPointF(8.2, 8.2), QPointF(8.2, 6.4))
+
         p.restore()
 
         if self.label_text:
@@ -2026,7 +2030,7 @@ class AppleVerticalPillSlider(QWidget):
         self._value = max(0, min(100, int(initial)))
         self._visual_val = float(self._value)
         self._slider_down = False
-        self.setFixedSize(50, 96)
+        self.setFixedSize(50, 120)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._ease_timer = QTimer(self)
         self._ease_timer.timeout.connect(self._tick_ease)
@@ -2518,15 +2522,15 @@ class AppleDynamicNotch(QWidget):
         self.HUD_H = 38
         self.HUD_RADIUS = 19
 
-        self.EXPANDED_W = 450
+        self.EXPANDED_W = 476
         self.EXPANDED_H = 88
         self.EXPANDED_LYRICS_H = 116
-        self.EXPANDED_CONTROLS_H = 152
+        self.EXPANDED_CONTROLS_H = 174
         self.EXPANDED_RADIUS = 24
 
         # Fixed outer layered HWND canvas (never resizes -> 0 CreateDIBSection glitches on Windows 11)
-        self.CANVAS_W = 462
-        self.CANVAS_H = 158
+        self.CANVAS_W = 488
+        self.CANVAS_H = 182
 
         self._current_radius = self.COLLAPSED_RADIUS
         self._current_size = QSize(self.COLLAPSED_W, self.COLLAPSED_H)
@@ -2588,6 +2592,8 @@ class AppleDynamicNotch(QWidget):
         self.display = DisplayController()
         self.network = NetworkController()
         self.clipboard_svc = ClipboardService()
+        self.net_speed = NetworkSpeedTracker()
+        self.timer_ctrl = FocusTimerController(self)
 
         # Setup Window Properties
         self.setWindowFlags(
@@ -2597,6 +2603,7 @@ class AppleDynamicNotch(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setAcceptDrops(True)
 
         # Build UI
         self.setup_ui()
@@ -2611,6 +2618,8 @@ class AppleDynamicNotch(QWidget):
 
         # Service Connections
         self.clipboard_svc.item_added.connect(self.on_clipboard_item_added)
+        self.timer_ctrl.ticked.connect(self._on_timer_ticked)
+        self.timer_ctrl.finished.connect(self._on_timer_finished)
         self.audio.volume_changed.connect(self.on_system_volume_changed)
         self.audio.audio_hub_updated.connect(self.on_audio_hub_updated)
         self.audio.lyrics_updated.connect(self.on_lyrics_updated)
@@ -2674,6 +2683,7 @@ class AppleDynamicNotch(QWidget):
             self._top_offset_px = 0
         self._open_on_hover = db.get_setting("open_on_hover", "1") == "1"
         self._hud_popups_enabled = db.get_setting("hud_popups_enabled", "1") == "1"
+        self._clock_24h = db.get_setting("clock_24h", "1") == "1"
         try:
             self._auto_collapse_ms = max(120, min(5000, int(db.get_setting("auto_collapse_ms", "180"))))
         except ValueError:
@@ -2738,15 +2748,19 @@ class AppleDynamicNotch(QWidget):
         show_priv = vis.get("privacy", True)
         n_dots = (int(bool(self._cam_apps)) + int(bool(self._mic_apps))) if show_priv else 0
         extra_w = 18 if n_dots == 1 else (28 if n_dots >= 2 else 0)
+        clock_w = 36 if getattr(self, "_clock_24h", True) else 44
+        if hasattr(self, "c_timer_badge") and self.c_timer_badge.isVisible():
+            extra_w += 6 + self.c_timer_badge.width()
 
         if all(vis.get(k, True) for k in ("battery", "face", "wave", "clock")):
-            return self.COLLAPSED_W + extra_w, self.COLLAPSED_H
+            base_full = self.COLLAPSED_W + max(0, clock_w - 36)
+            return base_full + extra_w, self.COLLAPSED_H
 
         widths = [w for flag, w in (
             (vis.get("battery", True), 68),
             (vis.get("face", True), 24),
             (vis.get("wave", True), 36),
-            (vis.get("clock", True), 36),
+            (vis.get("clock", True), clock_w),
         ) if flag]
         if not widths:
             base_w = 68 if extra_w else 72
@@ -2860,13 +2874,16 @@ class AppleDynamicNotch(QWidget):
         self._c_div_3 = ApplePillDivider(13)
         layout.addWidget(self._c_div_3)
 
-        # Far Right: Crisp White Vector Clock + Dynamic Privacy LED Indicator
+        # Far Right: Crisp White Vector Clock + Dynamic Privacy LED Indicator + Live Timer Badge
         self.c_clock_widget = AppleClockWidget()
         self.c_clock_widget.setFixedSize(36, 16)
         layout.addWidget(self.c_clock_widget)
 
         self.c_privacy_widget = ApplePrivacyLedWidget()
         layout.addWidget(self.c_privacy_widget)
+
+        self.c_timer_badge = AppleCollapsedTimerBadge()
+        layout.addWidget(self.c_timer_badge)
 
     def _sync_collapsed_modules(self, animate=True):
         vis = getattr(self, "_pill_vis", {})
@@ -2879,6 +2896,8 @@ class AppleDynamicNotch(QWidget):
         self.c_battery_widget.setVisible(b_vis)
         self.c_face_widget.setVisible(f_vis)
         self.c_wave_widget.setVisible(w_vis)
+        clock_w = 36 if getattr(self, "_clock_24h", True) else 44
+        self.c_clock_widget.setFixedSize(clock_w, 16)
         self.c_clock_widget.setVisible(c_vis)
 
         self._c_div_1.setVisible(b_vis and (f_vis or w_vis or c_vis))
@@ -2899,6 +2918,25 @@ class AppleDynamicNotch(QWidget):
                 self._current_size = QSize(cw, ch)
                 self._set_pill_mask(cw, ch)
                 self.update()
+
+    def _on_timer_ticked(self, _running, show_badge, mode, time_txt, progress, _sub):
+        if not hasattr(self, "c_timer_badge"):
+            return
+        prev_w = self.c_timer_badge.width()
+        vis_changed = self.c_timer_badge.set_timer_visual(show_badge, mode, time_txt, progress)
+        if vis_changed or (show_badge and self.c_timer_badge.width() != prev_w):
+            cw, ch = self._collapsed_target_size()
+            self.collapsed_view.setFixedSize(cw, ch)
+            self.collapsed_view.move((self.CANVAS_W - cw) // 2, 0)
+            if self.current_state == self.STATE_COLLAPSED:
+                self.transition_to(cw, ch, self.COLLAPSED_RADIUS, self.STATE_COLLAPSED, 0)
+
+    def _on_timer_finished(self, finished_mode):
+        for fw in (getattr(self, "c_face_widget", None), getattr(self, "exp_face_widget", None)):
+            if fw is not None:
+                fw.trigger_delight()
+        self.expand_to_notch(by_hover=False)
+        self.switch_island_mode(5)
 
     def _apply_theme_target(self, immediate=False):
         c1, c2 = get_theme_qcolors(
@@ -2922,6 +2960,9 @@ class AppleDynamicNotch(QWidget):
         self.apply_centering(self.COLLAPSED_W, self.COLLAPSED_H)
         self._sync_collapsed_modules(animate=True)
         self._apply_theme_target(immediate=False)
+        if hasattr(self, "timer_ctrl"):
+            self.timer_ctrl.reload_idle_presets()
+        self.update_system_stats(initial=True)
         if hasattr(self, "s_startup_btn"):
             self._refresh_settings_labels()
         self.update()
@@ -2946,12 +2987,18 @@ class AppleDynamicNotch(QWidget):
         top_bar.setSpacing(2)
 
         self.mode_chips = []
-        chips_meta = [("music", "Music", 70, 0), ("clips", "Clips", 62, 1), ("controls", "Controls", 82, 2), ("audio", "", 26, 4)]
-        for icon_type, label, width_px, idx in chips_meta:
+        chips_meta = [
+            ("music", "Music", 68, 0, "Music Player & Synced Lyrics"),
+            ("clips", "Clips", 58, 1, "Clipboard History & Screenshots"),
+            ("controls", "Controls", 76, 2, "Quick Toggles, Brightness & Volume"),
+            ("audio", "", 25, 4, "Audio Outputs & Per-App Volume Mixer"),
+            ("timer", "", 25, 5, "Focus / Break Timer & Stopwatch"),
+            ("shelf", "", 25, 6, "File Drop Shelf (Drag & Drop Tray)"),
+        ]
+        for icon_type, label, width_px, idx, tip in chips_meta:
             btn = AppleChipButton(icon_type, label)
             btn.setFixedWidth(width_px)
-            if icon_type == "audio":
-                btn.setToolTip("Audio Outputs & Per-App Volume Mixer")
+            btn.setToolTip(tip)
             btn.clicked.connect(lambda checked, i=idx: self.switch_island_mode(i))
             top_bar.addWidget(btn)
             self.mode_chips.append((idx, btn))
@@ -3004,6 +3051,12 @@ class AppleDynamicNotch(QWidget):
         self.setup_settings_island()
         self.setup_audio_island()
 
+        self.timer_island = AppleTimerIslandWidget(self.timer_ctrl)
+        self.island_stack.addWidget(self.timer_island)
+
+        self.drop_shelf = AppleDropShelfWidget()
+        self.island_stack.addWidget(self.drop_shelf)
+
         self.switch_island_mode(0)
 
     def toggle_settings_mode(self):
@@ -3014,8 +3067,8 @@ class AppleDynamicNotch(QWidget):
 
     def _expanded_target_heights(self, mode_idx=None):
         m = self.active_island_mode if mode_idx is None else mode_idx
-        if m in (1, 2, 3, 4):
-            return self.EXPANDED_CONTROLS_H, 108
+        if m in (1, 2, 3, 4, 5, 6):
+            return self.EXPANDED_CONTROLS_H, 130
         if m == 0 and getattr(self, "_lyrics_enabled", False):
             return self.EXPANDED_LYRICS_H, 78
         return self.EXPANDED_H, 50
@@ -3580,6 +3633,63 @@ class AppleDynamicNotch(QWidget):
         row2.addWidget(self.c_hotspot_tile, stretch=1)
         toggles_col.addLayout(row2)
 
+        # Bottom Strip: Quick Tools (Snip, Lock, Night Light, DND) & Live Net Speed
+        extras_row = QHBoxLayout()
+        extras_row.setSpacing(5)
+
+        extra_ss = """
+            QPushButton {
+                background: rgba(24, 38, 66, 195); color: #E2E8F0;
+                border: 1px solid rgba(56, 189, 248, 80); border-radius: 10px;
+                font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
+                font-size: 9.5px; font-weight: 700; padding: 0 7px;
+            }
+            QPushButton:hover { background: rgba(38, 64, 110, 225); color: #FFFFFF; border-color: #BAE6FD; }
+        """
+        snip_btn = QPushButton("Snip")
+        snip_btn.setFixedHeight(24)
+        snip_btn.setToolTip("Launch Windows Screen Snip (Win+Shift+S)")
+        snip_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        snip_btn.setStyleSheet(extra_ss)
+        snip_btn.clicked.connect(QuickToolsController.launch_screen_snip)
+        extras_row.addWidget(snip_btn)
+
+        lock_btn = QPushButton("Lock")
+        lock_btn.setFixedHeight(24)
+        lock_btn.setToolTip("Lock Windows PC immediately")
+        lock_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        lock_btn.setStyleSheet(extra_ss)
+        lock_btn.clicked.connect(QuickToolsController.lock_workstation)
+        extras_row.addWidget(lock_btn)
+
+        self.c_night_btn = QPushButton("Night")
+        self.c_night_btn.setFixedHeight(24)
+        self.c_night_btn.setToolTip("Toggle Night Light warm display mode")
+        self.c_night_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.c_night_btn.clicked.connect(self._on_toggle_night_light)
+        extras_row.addWidget(self.c_night_btn)
+
+        self.c_dnd_btn = QPushButton("DND")
+        self.c_dnd_btn.setFixedHeight(24)
+        self.c_dnd_btn.setToolTip("Toggle Do Not Disturb (silence notifications & HUD popups)")
+        self.c_dnd_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.c_dnd_btn.clicked.connect(self._on_toggle_dnd)
+        extras_row.addWidget(self.c_dnd_btn)
+
+        self.c_net_lbl = QLabel("↑0K ↓0K")
+        self.c_net_lbl.setFixedHeight(24)
+        self.c_net_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.c_net_lbl.setToolTip("Live Network Upload / Download Speed")
+        self.c_net_lbl.setStyleSheet("""
+            background: rgba(15, 23, 42, 185); color: #7DD3FC;
+            border: 1px solid rgba(56, 189, 248, 65); border-radius: 10px;
+            font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
+            font-size: 9px; font-weight: 700; padding: 0 7px;
+        """)
+        extras_row.addWidget(self.c_net_lbl, stretch=1)
+        toggles_col.addLayout(extras_row)
+        self._sync_quick_tools_state()
+
         layout.addLayout(toggles_col, stretch=1)
 
         # Right: Two Vertical Pill Sliders (Brightness & Volume)
@@ -4089,7 +4199,11 @@ class AppleDynamicNotch(QWidget):
 
     def show_hardware_hud(self, kind, value, muted=False):
         """Shows a temporary collapsed-pill HUD overlay for hardware volume, brightness, or power events."""
-        if not getattr(self, "_hud_popups_enabled", True) or self.current_state == self.STATE_EXPANDED:
+        if (
+            not getattr(self, "_hud_popups_enabled", True)
+            or getattr(self, "_dnd_active", False)
+            or self.current_state == self.STATE_EXPANDED
+        ):
             return
         self.hud_view.set_hud(kind, value, muted=muted)
         self.hud_timer.start(1650)
@@ -4167,6 +4281,51 @@ class AppleDynamicNotch(QWidget):
             os.startfile(uri)
         except Exception:
             pass
+
+    @staticmethod
+    def _style_quick_tool_pill(btn, active, active_grad):
+        if active:
+            btn.setStyleSheet(f"""
+                QPushButton {{
+                    background: {active_grad}; color: #FFFFFF;
+                    border: 1px solid rgba(255, 255, 255, 200); border-radius: 10px;
+                    font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
+                    font-size: 9.5px; font-weight: 700; padding: 0 7px;
+                }}
+            """)
+        else:
+            btn.setStyleSheet("""
+                QPushButton {
+                    background: rgba(24, 38, 66, 195); color: #CBD5E1;
+                    border: 1px solid rgba(56, 189, 248, 80); border-radius: 10px;
+                    font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
+                    font-size: 9.5px; font-weight: 700; padding: 0 7px;
+                }
+                QPushButton:hover { background: rgba(38, 64, 110, 225); color: #FFFFFF; border-color: #BAE6FD; }
+            """)
+
+    def _sync_quick_tools_state(self):
+        night_on = QuickToolsController.is_night_light_enabled()
+        dnd_on = QuickToolsController.is_dnd_enabled()
+        self._dnd_active = dnd_on
+        if hasattr(self, "c_night_btn"):
+            self._style_quick_tool_pill(
+                self.c_night_btn, night_on,
+                "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #D97706, stop:1 #F59E0B)"
+            )
+        if hasattr(self, "c_dnd_btn"):
+            self._style_quick_tool_pill(
+                self.c_dnd_btn, dnd_on,
+                "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6D28D9, stop:1 #9333EA)"
+            )
+
+    def _on_toggle_night_light(self):
+        QuickToolsController.toggle_night_light()
+        self._sync_quick_tools_state()
+
+    def _on_toggle_dnd(self):
+        QuickToolsController.toggle_dnd()
+        self._sync_quick_tools_state()
 
     def on_toggle_wifi(self):
         desired = not self.network.wifi_on
@@ -4400,9 +4559,13 @@ class AppleDynamicNotch(QWidget):
                 self.transition_to(cw, ch, self.COLLAPSED_RADIUS, self.STATE_COLLAPSED, 0)
 
     def _sync_power_status(self, initial=False):
-        is_plugged, pct = SystemPower.get_status()
+        is_plugged, pct, rem_sec = SystemPower.get_detailed_status()
         self.c_battery_widget.set_status(is_plugged, pct)
         self.exp_battery_widget.set_status(is_plugged, pct)
+        rem_txt = SystemPower.format_remaining(rem_sec)
+        bat_tip = f"Charging • {pct}%" if is_plugged else (f"Battery {pct}% • {rem_txt}" if rem_txt else f"Battery {pct}%")
+        self.c_battery_widget.setToolTip(bat_tip)
+        self.exp_battery_widget.setToolTip(bat_tip)
 
         low_bat = (not is_plugged) and (pct <= 15)
         for fw in (getattr(self, "c_face_widget", None), getattr(self, "exp_face_widget", None)):
@@ -4424,12 +4587,22 @@ class AppleDynamicNotch(QWidget):
                 self.show_hardware_hud("charging" if is_plugged else "battery", pct)
 
     def update_system_stats(self, initial=False):
-        now = QTime.currentTime().toString("hh:mm")
-        self.c_clock_widget.set_time(now)
+        qnow = QTime.currentTime()
+        if getattr(self, "_clock_24h", True):
+            now_str = qnow.toString("hh:mm")
+        else:
+            now_str = qnow.toString("h:mm") + ("a" if qnow.hour() < 12 else "p")
+        self.c_clock_widget.set_time(now_str)
 
         self._last_power_poll_ts = time.time()
         self._sync_power_status(initial=initial)
         self._sync_privacy_status()
+
+        if hasattr(self, "c_net_lbl") and hasattr(self, "net_speed"):
+            up_bps, down_bps = self.net_speed.sample()
+            self.c_net_lbl.setText(
+                f"↑{NetworkSpeedTracker.format_compact(up_bps)} ↓{NetworkSpeedTracker.format_compact(down_bps)}"
+            )
 
         if self.active_island_mode == 2 and not self.c_vol_slider.isSliderDown():
             vol = self.audio.get_volume()
@@ -4438,8 +4611,9 @@ class AppleDynamicNotch(QWidget):
                 self.c_vol_slider.setValue(vol)
                 self.c_vol_slider.blockSignals(False)
 
-        # Frequent automatic network/radio sync while Controls panel is visible (every 2s via warm daemon)
+        # Frequent automatic network/radio sync while Controls panel is visible
         if self.active_island_mode == 2 and self.current_state == self.STATE_EXPANDED:
+            self._sync_quick_tools_state()
             self._net_tick = getattr(self, "_net_tick", 0) + 1
             if self._net_tick >= 2:
                 self._net_tick = 0
@@ -4682,6 +4856,24 @@ class AppleDynamicNotch(QWidget):
                 self.expand_to_notch(by_hover=True)
         super().mousePressEvent(event)
 
+    def dragEnterEvent(self, event):
+        if AppleDropShelfWidget.can_accept_mime(event.mimeData()):
+            self.switch_island_mode(6)
+            if self.current_state != self.STATE_EXPANDED:
+                self.expand_to_notch(by_hover=True)
+            self._programmatic_open_until = time.time() + 1.5
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        if hasattr(self, "drop_shelf") and self.drop_shelf.handle_mime_data(event.mimeData()):
+            self.switch_island_mode(6)
+            self._programmatic_open_until = time.time() + 1.5
+            event.acceptProposedAction()
+            return
+        super().dropEvent(event)
+
     # --- Apple Pure Black Paint Event with Bottom-Only Pure White Converging Border Lights ---
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -4791,6 +4983,10 @@ class DynamicNotchApp:
         self.app = QApplication(sys.argv)
         self.app.setQuitOnLastWindowClosed(False)
 
+        self.ipc = SingleInstanceBridge(self.app)
+        self.ipc.command_received.connect(self._on_ipc_command)
+        self.ipc.start_server()
+
         base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
         icon_path = os.path.join(base_dir, "app_icon.ico")
         self.app_icon = QIcon(icon_path) if os.path.exists(icon_path) else QIcon()
@@ -4802,9 +4998,42 @@ class DynamicNotchApp:
         self.notch.open_customizer_requested.connect(self.open_customizer)
         self.notch.show()
 
+        self._bind_screen_signals()
         self.setup_tray()
         if "--customizer" in sys.argv[1:]:
             QTimer.singleShot(250, self.open_customizer)
+
+    def _bind_screen_signals(self):
+        self.app.screenAdded.connect(self._on_screens_changed)
+        self.app.screenRemoved.connect(self._on_screens_changed)
+        for scr in self.app.screens():
+            try:
+                scr.geometryChanged.connect(self._on_screens_changed)
+            except Exception:
+                pass
+
+    def _on_screens_changed(self, *_args):
+        for scr in self.app.screens():
+            try:
+                scr.geometryChanged.disconnect(self._on_screens_changed)
+            except Exception:
+                pass
+            try:
+                scr.geometryChanged.connect(self._on_screens_changed)
+            except Exception:
+                pass
+        if hasattr(self, "notch"):
+            self.notch.apply_centering()
+        if getattr(self, "customizer_win", None) is not None and self.customizer_win.isVisible():
+            self.customizer_win.sync_from_db()
+
+    def _on_ipc_command(self, cmd):
+        if cmd == "OPEN_CUSTOMIZER":
+            self.open_customizer()
+        else:
+            self.notch.expand_to_notch(by_hover=False)
+            self.notch.activateWindow()
+            self.notch.raise_()
 
     def open_customizer(self):
         if self.customizer_win is None:
@@ -4843,6 +5072,14 @@ class DynamicNotchApp:
         audio_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(4)))
         menu.addAction(audio_action)
 
+        timer_action = QAction("Focus Timer", self.app)
+        timer_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(5)))
+        menu.addAction(timer_action)
+
+        shelf_action = QAction("File Drop Shelf", self.app)
+        shelf_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(6)))
+        menu.addAction(shelf_action)
+
         settings_action = QAction("Settings & Updates", self.app)
         settings_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(3)))
         menu.addAction(settings_action)
@@ -4874,6 +5111,8 @@ class DynamicNotchApp:
                 self.customizer_win.close()
             except Exception:
                 pass
+        if hasattr(self, "ipc"):
+            self.ipc.cleanup()
         self.notch.hotkey_svc.cleanup()
         if hasattr(self.notch, "audio") and hasattr(self.notch.audio, "cleanup"):
             self.notch.audio.cleanup()
@@ -4895,5 +5134,8 @@ class DynamicNotchApp:
 
 
 if __name__ == "__main__":
+    ipc_cmd = "OPEN_CUSTOMIZER" if "--customizer" in sys.argv[1:] else "OPEN_NOTCH"
+    if "--allow-duplicate" not in sys.argv[1:] and SingleInstanceBridge.notify_existing(ipc_cmd):
+        sys.exit(0)
     app_instance = DynamicNotchApp()
     sys.exit(app_instance.run())

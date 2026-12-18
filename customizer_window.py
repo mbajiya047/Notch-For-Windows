@@ -44,6 +44,7 @@ _COLLAPSE_DELAY_OPTIONS = [
 
 _CLIP_LIMIT_OPTIONS = [("25", "25"), ("50", "50"), ("100", "100"), ("200", "200")]
 _CLIP_AGE_OPTIONS = [("never", "Never"), ("1 hour", "1 Hour"), ("1 day", "1 Day"), ("7 days", "7 Days")]
+_FOCUS_PRESET_OPTIONS = [("15", "15m"), ("25", "25m"), ("45", "45m"), ("60", "60m")]
 
 
 def get_theme_qcolors(preset_key, album_c1=None, album_c2=None):
@@ -228,6 +229,7 @@ class NotchCustomizerWindow(QWidget):
         self._collapse_buttons = {}
         self._clip_limit_buttons = {}
         self._clip_age_buttons = {}
+        self._focus_preset_buttons = {}
 
         self.setWindowTitle("DynamicNotch Customizer Studio")
         if app_icon is not None:
@@ -500,6 +502,14 @@ class NotchCustomizerWindow(QWidget):
             btn.clicked.connect(lambda _c=False, k=key: self._toggle_pill_module(k))
             pill_grid.addWidget(btn, i // 2, i % 2)
             self._pill_buttons[key] = btn
+
+        self.clock_fmt_btn = QPushButton()
+        self.clock_fmt_btn.setFixedHeight(34)
+        self.clock_fmt_btn.setToolTip("Switch pill clock between 24-hour and 12-hour format")
+        self.clock_fmt_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.clock_fmt_btn.clicked.connect(self._toggle_clock_format)
+        pill_grid.addWidget(self.clock_fmt_btn, 2, 1)
+
         pill_lay.addLayout(pill_grid)
         lay.addWidget(pill_card)
         lay.addStretch()
@@ -693,6 +703,24 @@ class NotchCustomizerWindow(QWidget):
         self._style_choice_btn(chk_upd_btn, False)
         sys_lay.addWidget(chk_upd_btn)
 
+        focus_lbl = QLabel("Default Focus Timer Duration:")
+        focus_lbl.setStyleSheet(
+            "background: transparent; border: none; color: #CBD5E1; "
+            "font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
+            "font-size: 10.5px; font-weight: 600;"
+        )
+        sys_lay.addWidget(focus_lbl)
+        focus_row = QHBoxLayout()
+        focus_row.setSpacing(6)
+        for val, lbl in _FOCUS_PRESET_OPTIONS:
+            fb = QPushButton(lbl)
+            fb.setFixedHeight(30)
+            fb.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            fb.clicked.connect(lambda _c=False, v=val: self._set_focus_preset(v))
+            focus_row.addWidget(fb, stretch=1)
+            self._focus_preset_buttons[val] = fb
+        sys_lay.addLayout(focus_row)
+
         lay.addWidget(sys_card)
         lay.addStretch()
         return page
@@ -748,6 +776,14 @@ class NotchCustomizerWindow(QWidget):
             btn = self._pill_buttons[k]
             btn.setText(f"{title}: {'On' if on else 'Off'}")
             self._style_choice_btn(btn, on)
+
+        is_24h = db.get_setting("clock_24h", "1") == "1"
+        self.clock_fmt_btn.setText(f"Clock: {'24-Hour' if is_24h else '12-Hour'}")
+        self._style_choice_btn(self.clock_fmt_btn, True)
+
+        focus_min = db.get_setting("timer_focus_min", "25")
+        for val, fb in self._focus_preset_buttons.items():
+            self._style_choice_btn(fb, val == focus_min)
 
         try:
             mon_idx = int(db.get_setting("monitor_index", "0"))
@@ -834,6 +870,19 @@ class NotchCustomizerWindow(QWidget):
         db.set_setting(key, "0" if cur_on else "1")
         self.sync_from_db()
         self._notify_notch("Updated collapsed pill layout")
+
+    def _toggle_clock_format(self):
+        cur_24h = db.get_setting("clock_24h", "1") == "1"
+        db.set_setting("clock_24h", "0" if cur_24h else "1")
+        self.sync_from_db()
+        self._notify_notch(f"Clock switched to {'12-Hour' if cur_24h else '24-Hour'} format")
+
+    def _set_focus_preset(self, mins_str):
+        db.set_setting("timer_focus_min", str(mins_str))
+        self.sync_from_db()
+        if self.notch is not None and hasattr(self.notch, "timer_ctrl"):
+            self.notch.timer_ctrl.reload_idle_presets()
+        self.footer_status.setText(f"Default Focus timer set to {mins_str} min")
 
     def _set_monitor(self, idx):
         db.set_setting("monitor_index", str(idx))

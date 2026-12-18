@@ -1,7 +1,7 @@
 {
-  "version": "1.2.4",
+  "version": "1.3.0",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "662237b75d0eb544708d23809a0bc7f8e8268bff0278ab4ee3757fccb9d5ea94",
-  "notes": "DynamicNotch Customizer Studio: themes, pill widgets, monitor picker, hotkey recorder & clipboard rules"
+  "sha256": "582f8c9e78d4356665fdbe4f60ce891cd9e864e0ca77d60cee8ec66892ed4fde",
+  "notes": "Focus Timer & Stopwatch, Drag-and-Drop File Shelf, Snip/Lock/Night Light/DND + Net Speed, Single-Instance, Display Sync & 12h Clock"
 }

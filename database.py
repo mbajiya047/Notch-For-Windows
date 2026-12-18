@@ -44,6 +44,9 @@ DEFAULT_SETTINGS = {
     "open_on_hover": "1",
     "hud_popups_enabled": "1",
     "auto_collapse_ms": "180",
+    "clock_24h": "1",
+    "timer_focus_min": "25",
+    "timer_break_min": "5",
 }
 
 def get_connection():
