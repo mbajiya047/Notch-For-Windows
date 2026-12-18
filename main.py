@@ -1019,6 +1019,13 @@ class AppleIconButton(QPushButton):
             p.setBrush(QBrush(bg))
             p.drawRoundedRect(QRectF(cx - 2.0, cy - 2.5, 6.0, 6.0), 1.0, 1.0)
 
+        elif self.icon_type == 'lyrics':
+            p.setPen(QPen(fg, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawLine(QPointF(cx - 4.5, cy - 3.2), QPointF(cx + 4.5, cy - 3.2))
+            p.drawLine(QPointF(cx - 4.5, cy), QPointF(cx + 3.0, cy))
+            p.drawLine(QPointF(cx - 4.5, cy + 3.2), QPointF(cx + 4.5, cy + 3.2))
+
         elif self.icon_type == 'settings':
             p.setPen(QPen(fg, 1.45, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -2511,6 +2518,7 @@ class AppleDynamicNotch(QWidget):
 
         self.EXPANDED_W = 450
         self.EXPANDED_H = 88
+        self.EXPANDED_LYRICS_H = 116
         self.EXPANDED_CONTROLS_H = 152
         self.EXPANDED_RADIUS = 24
 
@@ -2542,6 +2550,12 @@ class AppleDynamicNotch(QWidget):
         self._cam_apps = []
         self.has_active_media = False
         self._last_song_title = ""
+        self._cur_artist = ""
+        self._lyrics_enabled = False
+        self._synced_lyrics = []
+        self._plain_lyric = ""
+        self._last_lyric_key = None
+        self._cur_lyric_text = ""
         self._tl_anchor_pos = 0.0
         self._tl_anchor_ts = time.time()
         self._tl_dur = 0.0
@@ -2590,6 +2604,7 @@ class AppleDynamicNotch(QWidget):
         self.clipboard_svc.item_added.connect(self.on_clipboard_item_added)
         self.audio.volume_changed.connect(self.on_system_volume_changed)
         self.audio.audio_hub_updated.connect(self.on_audio_hub_updated)
+        self.audio.lyrics_updated.connect(self.on_lyrics_updated)
         self.display.brightness_changed.connect(self.on_system_brightness_changed)
         self.network.status_updated.connect(self.on_network_status_updated)
         self.network.refresh_async()
@@ -2867,6 +2882,14 @@ class AppleDynamicNotch(QWidget):
         else:
             self.switch_island_mode(3)
 
+    def _expanded_target_heights(self, mode_idx=None):
+        m = self.active_island_mode if mode_idx is None else mode_idx
+        if m in (1, 2, 3, 4):
+            return self.EXPANDED_CONTROLS_H, 108
+        if m == 0 and getattr(self, "_lyrics_enabled", False):
+            return self.EXPANDED_LYRICS_H, 78
+        return self.EXPANDED_H, 50
+
     def switch_island_mode(self, mode_idx):
         if mode_idx != 3:
             self._last_main_mode = mode_idx
@@ -2877,9 +2900,8 @@ class AppleDynamicNotch(QWidget):
         if hasattr(self, "settings_btn"):
             self.settings_btn.set_active(mode_idx == 3)
 
-        is_tall = mode_idx in (1, 2, 3, 4)
-        target_h = self.EXPANDED_CONTROLS_H if is_tall else self.EXPANDED_H
-        self.island_stack.setFixedHeight(108 if is_tall else 50)
+        target_h, stack_h = self._expanded_target_heights(mode_idx)
+        self.island_stack.setFixedHeight(stack_h)
         self.expanded_view.setFixedSize(self.EXPANDED_W, target_h)
         if self.current_state == self.STATE_EXPANDED and self._current_size.height() != target_h:
             self.transition_to(
@@ -2914,22 +2936,43 @@ class AppleDynamicNotch(QWidget):
     # ==========================================
     def setup_music_island(self):
         page = QWidget()
-        layout = QHBoxLayout(page)
-        layout.setContentsMargins(2, 2, 2, 2)
-        layout.setSpacing(10)
+        root = QVBoxLayout(page)
+        root.setContentsMargins(2, 2, 2, 2)
+        root.setSpacing(4)
+
+        layout = QHBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
 
         # Left: High-def Apple Music Album Artwork Card
         self.m_album_art = AppleAlbumArtWidget()
         self.m_album_art.palette_changed.connect(self._on_album_palette_changed)
         layout.addWidget(self.m_album_art)
 
-        # Center: Track & Artist with Segoe UI Variable typography
+        # Center: Track & Artist + Bluetooth Headphone Battery Badge
         info = QVBoxLayout()
         info.setSpacing(1)
         self.m_title = AppleVectorLabel("No active media session", font_size=13, font_weight=QFont.Weight.Bold, color=QColor(255, 255, 255))
-        self.m_artist = AppleVectorLabel("Start playback on Spotify, YouTube, or Browser", font_size=11, font_weight=QFont.Weight.DemiBold, color=QColor(228, 228, 231))
         info.addWidget(self.m_title)
-        info.addWidget(self.m_artist)
+
+        artist_row = QHBoxLayout()
+        artist_row.setSpacing(6)
+        self.m_artist = AppleVectorLabel("Start playback on Spotify, YouTube, or Browser", font_size=11, font_weight=QFont.Weight.DemiBold, color=QColor(228, 228, 231))
+        artist_row.addWidget(self.m_artist, stretch=1)
+
+        self.m_bt_badge = QLabel("")
+        self.m_bt_badge.setFixedHeight(15)
+        self.m_bt_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.m_bt_badge.setStyleSheet("""
+            QLabel {
+                background: rgba(16, 185, 129, 65); color: #A7F3D0;
+                border: 1px solid rgba(52, 211, 153, 125); border-radius: 7px;
+                font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 9px; font-weight: 700; padding: 0 5px;
+            }
+        """)
+        self.m_bt_badge.hide()
+        artist_row.addWidget(self.m_bt_badge)
+        info.addLayout(artist_row)
 
         # Bottom Row: Cyan-to-Purple Waveform + Live Glowing Progress Seek Bar & Time
         bottom_row = QHBoxLayout()
@@ -2944,9 +2987,9 @@ class AppleDynamicNotch(QWidget):
         info.addLayout(bottom_row)
         layout.addLayout(info, stretch=1)
 
-        # Right: High-def Vector Playback Controls with Glowing Center Button
+        # Right: High-def Vector Playback Controls + Lyrics Peek Toggle
         controls = QHBoxLayout()
-        controls.setSpacing(6)
+        controls.setSpacing(5)
 
         prev_btn = AppleIconButton("prev", size=26, bg_color=QColor(32, 34, 42), fg_color=QColor(228, 228, 231))
         prev_btn.clicked.connect(self.on_prev_track_clicked)
@@ -2960,8 +3003,90 @@ class AppleDynamicNotch(QWidget):
         next_btn.clicked.connect(self.on_next_track_clicked)
         controls.addWidget(next_btn)
 
+        self.lyrics_btn = AppleIconButton("lyrics", size=22, bg_color=QColor(28, 34, 52), fg_color=QColor(212, 212, 216))
+        self.lyrics_btn.setToolTip("Toggle Synced Lyrics Peek")
+        self.lyrics_btn.clicked.connect(self.toggle_lyrics_peek)
+        controls.addWidget(self.lyrics_btn)
+
         layout.addLayout(controls)
+        root.addLayout(layout)
+
+        # Expandable Synced Lyrics Strip (hidden unless toggled on)
+        self.m_lyrics_bar = QLabel("♪ Waiting for playback...")
+        self.m_lyrics_bar.setFixedHeight(22)
+        self.m_lyrics_bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.m_lyrics_bar.setStyleSheet("""
+            QLabel {
+                background: rgba(14, 26, 52, 175); color: #E0F2FE;
+                border: 1px solid rgba(56, 189, 248, 80); border-radius: 9px;
+                font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; font-size: 10.5px; font-weight: 700; padding: 0 8px;
+            }
+        """)
+        self.m_lyrics_bar.hide()
+        root.addWidget(self.m_lyrics_bar)
+
         self.island_stack.addWidget(page)
+
+    def toggle_lyrics_peek(self):
+        self._lyrics_enabled = not self._lyrics_enabled
+        self.lyrics_btn.set_active(self._lyrics_enabled)
+        self.m_lyrics_bar.setVisible(self._lyrics_enabled)
+
+        target_h, stack_h = self._expanded_target_heights(0)
+        if self.active_island_mode == 0:
+            self.island_stack.setFixedHeight(stack_h)
+            self.expanded_view.setFixedSize(self.EXPANDED_W, target_h)
+            if self.current_state == self.STATE_EXPANDED:
+                self.transition_to(
+                    self.EXPANDED_W, target_h, self.EXPANDED_RADIUS,
+                    self.STATE_EXPANDED, 1
+                )
+
+        if self._lyrics_enabled:
+            if self.has_active_media and self._last_song_title:
+                key = (self._last_song_title, self._cur_artist)
+                if key != self._last_lyric_key:
+                    self._set_lyric_display("♪ Fetching synced lyrics...")
+                    self.audio.fetch_lyrics_async(self._last_song_title, self._cur_artist, getattr(self, "_tl_dur", 0.0))
+                else:
+                    self._sync_live_lyric_line()
+            else:
+                self._set_lyric_display("♪ Play a song to see synced lyrics")
+
+    def _set_lyric_display(self, text):
+        clean = (text or "").strip() or "♪"
+        if len(clean) > 64:
+            clean = clean[:61] + "..."
+        if clean != self._cur_lyric_text:
+            self._cur_lyric_text = clean
+            self.m_lyrics_bar.setText(clean)
+
+    def on_lyrics_updated(self, title, artist, synced_lines, plain_snippet):
+        if title != self._last_song_title:
+            return
+        self._last_lyric_key = (title, artist)
+        self._synced_lyrics = list(synced_lines or [])
+        self._plain_lyric = plain_snippet or ""
+        if self._lyrics_enabled:
+            self._sync_live_lyric_line()
+
+    def _sync_live_lyric_line(self):
+        if not self.has_active_media:
+            self._set_lyric_display("♪ Play a song to see synced lyrics")
+            return
+        if self._synced_lyrics:
+            t_pos = self._current_timeline_pos() + 0.15
+            active_line = self._synced_lyrics[0][1]
+            for ts, line in self._synced_lyrics:
+                if ts <= t_pos:
+                    active_line = line
+                else:
+                    break
+            self._set_lyric_display(f"♪ {active_line}" if active_line != "♪" else "♪ • • •")
+        elif self._plain_lyric:
+            self._set_lyric_display(f"♪ {self._plain_lyric}")
+        else:
+            self._set_lyric_display("♪ No synced lyrics found for this track")
 
     def on_prev_track_clicked(self):
         self.audio.prev_track()
@@ -3000,6 +3125,8 @@ class AppleDynamicNotch(QWidget):
         self._tl_anchor_ts = time.time()
         self._seek_hold_until = time.time() + 1.4
         self.media_worker.seek_to(int(round(target_f)))
+        if self._lyrics_enabled:
+            self._sync_live_lyric_line()
 
     # ==========================================
     # ISLAND MODE 1: SMARTER CLIPS ISLAND
@@ -3616,10 +3743,12 @@ class AppleDynamicNotch(QWidget):
             for dev in devices:
                 is_def = bool(dev.get("is_default", False))
                 full_name = dev.get("name", "Output")
-                label = f"{'● ' if is_def else ''}{self._short_output_label(full_name)}"
+                dev_bat = self.network.match_device_battery(full_name) if hasattr(self.network, "match_device_battery") else None
+                bat_suffix = f" · {dev_bat}%" if dev_bat is not None else ""
+                label = f"{'● ' if is_def else ''}{self._short_output_label(full_name)}{bat_suffix}"
                 btn = QPushButton(label)
                 btn.setFixedHeight(21)
-                btn.setToolTip(full_name)
+                btn.setToolTip(f"{full_name} ({dev_bat}% battery)" if dev_bat is not None else full_name)
                 btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
                 if is_def:
                     btn.setStyleSheet("""
@@ -3870,11 +3999,23 @@ class AppleDynamicNotch(QWidget):
 
     def on_network_status_updated(self, wifi_on, ssid, bt_on, bt_device, airplane_on, hotspot_on):
         wifi_sub = ssid if (wifi_on and ssid) else ("On" if wifi_on else "Off")
-        bt_sub = bt_device if (bt_on and bt_device) else ("On" if bt_on else "Off")
+        bt_bat = getattr(self.network, "bt_battery", None)
+        if bt_on and bt_device:
+            bt_sub = f"{bt_device} • {bt_bat}%" if bt_bat is not None else bt_device
+        else:
+            bt_sub = "On" if bt_on else "Off"
         self.c_wifi_tile.set_state(wifi_on, wifi_sub)
         self.c_bt_tile.set_state(bt_on, bt_sub)
         self.c_airplane_tile.set_state(airplane_on, "On" if airplane_on else "Off")
         self.c_hotspot_tile.set_state(hotspot_on, "On" if hotspot_on else "Off")
+
+        if hasattr(self, "m_bt_badge"):
+            if bt_on and bt_device and bt_bat is not None:
+                self.m_bt_badge.setText(f"BT {bt_bat}%")
+                self.m_bt_badge.setToolTip(f"{bt_device}: {bt_bat}% battery")
+                self.m_bt_badge.show()
+            else:
+                self.m_bt_badge.hide()
 
     def open_windows_settings(self, uri):
         try:
@@ -3956,6 +4097,7 @@ class AppleDynamicNotch(QWidget):
 
         if has_session:
             self._last_song_title = title
+            self._cur_artist = artist
             self.m_title.setText(title[:32])
             self.m_artist.setText(artist[:36])
             if rewind_trigger:
@@ -3973,6 +4115,13 @@ class AppleDynamicNotch(QWidget):
             else:
                 self.m_album_art.set_album_art(None, animate_flip=song_changed, fallback_coral=True)
 
+            if self._lyrics_enabled and (title, artist) != self._last_lyric_key:
+                self._synced_lyrics = []
+                self._plain_lyric = ""
+                self._last_lyric_key = (title, artist)
+                self._set_lyric_display("♪ Fetching synced lyrics...")
+                self.audio.fetch_lyrics_async(title, artist, self._tl_dur)
+
             if song_changed:
                 self.trigger_song_change_wave()
                 if hasattr(self, "c_face_widget"):
@@ -3981,6 +4130,12 @@ class AppleDynamicNotch(QWidget):
                     self.exp_face_widget.trigger_song_pop()
         else:
             self._last_song_title = ""
+            self._cur_artist = ""
+            self._synced_lyrics = []
+            self._plain_lyric = ""
+            self._last_lyric_key = None
+            if self._lyrics_enabled:
+                self._set_lyric_display("♪ Play a song to see synced lyrics")
             self.m_title.setText("No active media session")
             self.m_artist.setText("Start playback on Spotify, YouTube, or Browser")
             self.m_progress_widget.set_timeline(0, 0)
@@ -4001,6 +4156,14 @@ class AppleDynamicNotch(QWidget):
             self.m_progress_widget.set_accent_colors(c1, c2)
         if hasattr(self, "play_btn"):
             self.play_btn.set_glow_colors(c1, c2)
+        if hasattr(self, "m_lyrics_bar"):
+            self.m_lyrics_bar.setStyleSheet(f"""
+                QLabel {{
+                    background: rgba(14, 26, 52, 175); color: #F0F9FF;
+                    border: 1px solid rgba({c1.red()}, {c1.green()}, {c1.blue()}, 115); border-radius: 9px;
+                    font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; font-size: 10.5px; font-weight: 700; padding: 0 8px;
+                }}
+            """)
 
     def animate_waveform(self):
         # Real-time WASAPI audio peak synchronization
@@ -4038,6 +4201,8 @@ class AppleDynamicNotch(QWidget):
             and not getattr(self.m_progress_widget, "_dragging", False)
         ):
             self.m_progress_widget.set_timeline(self._current_timeline_pos(), getattr(self, "_tl_dur", 0.0))
+            if self._lyrics_enabled:
+                self._sync_live_lyric_line()
 
         # Auto-collapse reliably whenever cursor leaves notch (prevents stuck-open states)
         self._sync_auto_collapse(cursor_pos)
@@ -4220,7 +4385,7 @@ class AppleDynamicNotch(QWidget):
         local_pos = self.mapFromGlobal(pos)
         if self.current_state == self.STATE_EXPANDED:
             pw = max(self._current_size.width(), self.EXPANDED_W)
-            target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (1, 2, 3, 4) else self.EXPANDED_H
+            target_h, _ = self._expanded_target_heights()
             ph = max(self._current_size.height(), target_h)
         elif self.current_state == self.STATE_HUD:
             pw = max(self._current_size.width(), self.HUD_W)
@@ -4288,7 +4453,7 @@ class AppleDynamicNotch(QWidget):
             self._programmatic_open_until = time.time() + 2.0
         else:
             self._programmatic_open_until = 0.0
-        target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (1, 2, 3, 4) else self.EXPANDED_H
+        target_h, stack_h = self._expanded_target_heights()
         if self.active_island_mode == 4 and hasattr(self, "audio_apps_layout"):
             self.audio.refresh_audio_hub_async()
         elif self.active_island_mode == 2:

@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import time
 import queue
@@ -7,6 +8,80 @@ from ctypes import wintypes
 import subprocess
 import comtypes
 from PyQt6.QtCore import QObject, pyqtSignal, QThread
+
+class _BT_GUID(ctypes.Structure):
+    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD), ("Data4", wintypes.BYTE * 8)]
+
+
+class _DEVPROPKEY(ctypes.Structure):
+    _fields_ = [("fmtid", _BT_GUID), ("pid", wintypes.ULONG)]
+
+
+_PKEY_BT_BATTERY = _DEVPROPKEY(
+    _BT_GUID(0x104EA319, 0x6EE2, 0x4701, (wintypes.BYTE * 8)(0xBD, 0x47, 0x8D, 0xDB, 0xF4, 0x25, 0xBB, 0xE5)), 2
+)
+_PKEY_DEV_NAME = _DEVPROPKEY(
+    _BT_GUID(0xB725F130, 0x47EF, 0x101A, (wintypes.BYTE * 8)(0xA5, 0xF1, 0x02, 0x60, 0x8C, 0x9E, 0xEB, 0xAC)), 10
+)
+
+
+def _normalize_bt_name(name):
+    s = (name or "").strip().lower()
+    if "(" in s and s.endswith(")"):
+        s = s.split("(", 1)[1][:-1].strip()
+    s = re.sub(r"^\d+-\s*", "", s)
+    s = re.sub(r"\s+\+\d+$", "", s)
+    for suf in (" hands-free ag", " hands-free hf", " hands-free", " avrcp transport", " stereo"):
+        if s.endswith(suf):
+            s = s[:-len(suf)].strip()
+    return s
+
+
+def get_bluetooth_battery_map():
+    """Reads native Windows PnP Bluetooth HFP/BLE battery percentages in ~18ms via cfgmgr32."""
+    out = {}
+    try:
+        cfgmgr32 = ctypes.windll.cfgmgr32
+        for enum_name in ("BTHENUM", "BTHLEDevice"):
+            sz = wintypes.ULONG(0)
+            if cfgmgr32.CM_Get_Device_ID_List_SizeW(ctypes.byref(sz), enum_name, 0x100) != 0 or sz.value <= 0:
+                continue
+            buf = ctypes.create_unicode_buffer(sz.value)
+            if cfgmgr32.CM_Get_Device_ID_ListW(enum_name, buf, sz.value, 0x100) != 0:
+                continue
+            for did in ctypes.wstring_at(buf, sz.value).split("\0"):
+                if not did:
+                    continue
+                dn = wintypes.DWORD(0)
+                if cfgmgr32.CM_Locate_DevNodeW(ctypes.byref(dn), did, 0) != 0:
+                    continue
+                pt, vb, vsz = wintypes.ULONG(0), wintypes.BYTE(0), wintypes.ULONG(1)
+                if cfgmgr32.CM_Get_DevNode_PropertyW(dn, ctypes.byref(_PKEY_BT_BATTERY), ctypes.byref(pt), ctypes.byref(vb), ctypes.byref(vsz), 0) == 0:
+                    pct = max(0, min(100, int(vb.value)))
+                    nb = ctypes.create_unicode_buffer(256)
+                    ns = wintypes.ULONG(512)
+                    nt = wintypes.ULONG(0)
+                    if cfgmgr32.CM_Get_DevNode_PropertyW(dn, ctypes.byref(_PKEY_DEV_NAME), ctypes.byref(nt), nb, ctypes.byref(ns), 0) == 0 and nb.value:
+                        norm = _normalize_bt_name(nb.value)
+                        if norm:
+                            out[norm] = pct
+    except Exception:
+        pass
+    return out
+
+
+def match_bt_battery(device_name, bat_map):
+    if not device_name or not bat_map:
+        return None
+    norm = _normalize_bt_name(device_name)
+    if not norm:
+        return None
+    if norm in bat_map:
+        return bat_map[norm]
+    for k, pct in bat_map.items():
+        if norm in k or k in norm:
+            return pct
+    return None
 
 CLSID_RadioManager = comtypes.GUID("{581333F6-28DB-41BE-BC7A-FF201F12F3F6}")
 IID_IRadioManager = comtypes.GUID("{DB3AFBFB-08E6-46C6-AA70-BF9A34C30AB7}")
@@ -96,6 +171,7 @@ class PersistentNetworkDaemonThread(QThread):
     all status polls & toggles run ~10x faster (~180-250ms) with zero process-spawn lag.
     """
     status_ready = pyqtSignal(bool, str, bool, str, bool, bool)
+    battery_map_ready = pyqtSignal(dict, object)
 
     def __init__(self):
         super().__init__()
@@ -156,6 +232,13 @@ class PersistentNetworkDaemonThread(QThread):
             self._proc = None
             return ""
 
+    def _emit_with_battery(self, parsed):
+        wifi_on, ssid, bt_on, bt_device, airplane_on, hotspot_on = parsed
+        bat_map = get_bluetooth_battery_map() if bt_on else {}
+        bt_bat = match_bt_battery(bt_device, bat_map) if (bt_on and bt_device) else None
+        self.battery_map_ready.emit(bat_map, bt_bat)
+        self.status_ready.emit(wifi_on, ssid, bt_on, bt_device, airplane_on, hotspot_on)
+
     def run(self):
         self._proc = self._start_daemon_proc()
         while self._running:
@@ -183,7 +266,7 @@ class PersistentNetworkDaemonThread(QThread):
                 out = self._send_cmd("status")
                 parsed = _parse_status_output(out)
                 if parsed is not None and self._toggle_pending == 0:
-                    self.status_ready.emit(*parsed)
+                    self._emit_with_battery(parsed)
             elif kind == "toggle":
                 try:
                     if target == "airplane":
@@ -195,7 +278,7 @@ class PersistentNetworkDaemonThread(QThread):
                         out = self._send_cmd(f"toggle|{target}|{state_str}")
                     parsed = _parse_status_output(out)
                     if parsed is not None:
-                        self.status_ready.emit(*parsed)
+                        self._emit_with_battery(parsed)
                 finally:
                     self._toggle_pending = max(0, self._toggle_pending - 1)
 
@@ -226,11 +309,23 @@ class NetworkController(QObject):
         self.ssid = ""
         self.bt_on = True
         self.bt_device = ""
+        self.bt_battery = None
+        self._bt_battery_map = {}
         self.airplane_on = False
         self.hotspot_on = False
         self._daemon = PersistentNetworkDaemonThread()
+        self._daemon.battery_map_ready.connect(self._on_battery_map_ready)
         self._daemon.status_ready.connect(self._on_status_ready)
         self._daemon.start()
+
+    def _on_battery_map_ready(self, bat_map, bt_battery):
+        self._bt_battery_map = dict(bat_map or {})
+        self.bt_battery = bt_battery
+
+    def match_device_battery(self, friendly_name):
+        if not self.bt_on or not self.bt_device:
+            return None
+        return match_bt_battery(friendly_name, self._bt_battery_map)
 
     def refresh_async(self):
         self._daemon.enqueue_status()

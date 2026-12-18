@@ -2,6 +2,7 @@ import sys
 import time
 import ctypes
 import os
+import re
 import threading
 import subprocess
 import tempfile
@@ -77,6 +78,7 @@ def send_win32_key(vk):
 class AudioController(QObject):
     volume_changed = pyqtSignal(int, bool) # volume_percent, is_muted
     audio_hub_updated = pyqtSignal(list, list) # devices, apps
+    lyrics_updated = pyqtSignal(str, str, list, str) # title, artist, synced_lines, plain_snippet
 
     def __init__(self):
         super().__init__()
@@ -90,6 +92,8 @@ class AudioController(QObject):
         self._hub_worker = AudioHubWorker()
         self._hub_worker.hub_updated.connect(self.audio_hub_updated.emit)
         self._hub_worker.default_switched.connect(self._on_default_device_switched)
+        self._lyrics_worker = LyricsWorker()
+        self._lyrics_worker.lyrics_ready.connect(self.lyrics_updated.emit)
         self.init_pycaw()
 
     def _on_default_device_switched(self):
@@ -171,6 +175,8 @@ class AudioController(QObject):
         self._unregister_callback()
         if hasattr(self, "_hub_worker") and self._hub_worker.isRunning():
             self._hub_worker.stop()
+        if hasattr(self, "_lyrics_worker") and self._lyrics_worker.isRunning():
+            self._lyrics_worker.stop()
 
     def get_peak_value(self):
         # Fast cached read across ALL active render endpoints (Speakers + Bluetooth + USB)
@@ -262,6 +268,135 @@ class AudioController(QObject):
     def set_app_mute(self, app_key, is_muted):
         self._ensure_hub_worker()
         self._hub_worker.request_app_mute(app_key, is_muted)
+
+    def fetch_lyrics_async(self, title, artist, duration_sec=0.0):
+        if not self._lyrics_worker.isRunning():
+            self._lyrics_worker.start()
+        self._lyrics_worker.request_lyrics(title, artist, duration_sec)
+
+
+def _clean_track_field(text):
+    s = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", str(text or ""))
+    s = re.sub(r"\s*-\s*Topic$", "", s, flags=re.IGNORECASE)
+    s = s.split("|", 1)[0]
+    s = re.sub(r"\s+(feat\.|ft\.)\s+.*$", "", s, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def parse_lrc_lines(lrc_text):
+    """Parses LRC synced timestamps into sorted (seconds, text) tuples."""
+    if not lrc_text:
+        return []
+    ts_re = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
+    parsed = []
+    for raw_line in lrc_text.splitlines():
+        stamps = ts_re.findall(raw_line)
+        if not stamps:
+            continue
+        lyric = ts_re.sub("", raw_line).strip() or "♪"
+        for mm, ss in stamps:
+            try:
+                sec = int(mm) * 60.0 + float(ss)
+                parsed.append((sec, lyric))
+            except ValueError:
+                pass
+    parsed.sort(key=lambda pair: pair[0])
+    return parsed
+
+
+class LyricsWorker(QThread):
+    """Fetches & caches time-synced LRC lyrics from lrclib.net off the UI thread."""
+    lyrics_ready = pyqtSignal(str, str, list, str)  # orig_title, orig_artist, synced_lines, plain_snippet
+
+    def __init__(self):
+        super().__init__()
+        self._running = True
+        self._cond = threading.Condition()
+        self._pending = None
+        self._cache = {}
+
+    def request_lyrics(self, title, artist, duration_sec=0.0):
+        t = (title or "").strip()
+        a = (artist or "").strip()
+        if not t:
+            return
+        with self._cond:
+            self._pending = (t, a, float(duration_sec or 0.0))
+            self._cond.notify()
+
+    @staticmethod
+    def _fetch_json(url):
+        req = urllib.request.Request(url, headers={"User-Agent": "DynamicNotch/1.2.3"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _lookup_track(self, title, artist, dur_sec):
+        key = (title, artist)
+        if key in self._cache:
+            return self._cache[key]
+
+        ct = _clean_track_field(title) or title
+        ca = _clean_track_field(artist) or artist
+        record = None
+
+        # 1. Exact track + artist lookup (omits strict duration so YouTube/Spotify edits still match)
+        try:
+            q = {"track_name": ct}
+            if ca and "unknown" not in ca.lower():
+                q["artist_name"] = ca
+            url = "https://lrclib.net/api/get?" + urllib.parse.urlencode(q)
+            data = self._fetch_json(url)
+            if isinstance(data, dict) and (data.get("syncedLyrics") or data.get("plainLyrics")):
+                record = data
+        except Exception:
+            record = None
+
+        # 2. Fallback fuzzy search when YouTube/browser titles contain extra qualifiers
+        if record is None:
+            try:
+                query_str = f"{ct} {ca}".strip() if (ca and "unknown" not in ca.lower()) else ct
+                url = "https://lrclib.net/api/search?" + urllib.parse.urlencode({"q": query_str})
+                items = self._fetch_json(url)
+                if isinstance(items, list) and items:
+                    synced_hits = [r for r in items if isinstance(r, dict) and r.get("syncedLyrics")]
+                    plain_hits = [r for r in items if isinstance(r, dict) and r.get("plainLyrics")]
+                    record = (synced_hits or plain_hits or [None])[0]
+            except Exception:
+                record = None
+
+        synced = []
+        plain_snippet = ""
+        if record:
+            synced = parse_lrc_lines(record.get("syncedLyrics") or "")
+            if not synced:
+                raw_plain = (record.get("plainLyrics") or "").strip()
+                lines = [ln.strip() for ln in raw_plain.splitlines() if ln.strip()]
+                if lines:
+                    plain_snippet = lines[0]
+
+        if len(self._cache) >= 60:
+            self._cache.pop(next(iter(self._cache)))
+        self._cache[key] = (synced, plain_snippet)
+        return synced, plain_snippet
+
+    def run(self):
+        while self._running:
+            with self._cond:
+                while self._running and self._pending is None:
+                    self._cond.wait(timeout=0.5)
+                if not self._running:
+                    return
+                title, artist, dur_sec = self._pending
+                self._pending = None
+            synced, plain_snippet = self._lookup_track(title, artist, dur_sec)
+            if self._running:
+                self.lyrics_ready.emit(title, artist, synced, plain_snippet)
+
+    def stop(self):
+        self._running = False
+        with self._cond:
+            self._cond.notify_all()
+        self.wait(1500)
 
 
 class AudioHubWorker(QThread):

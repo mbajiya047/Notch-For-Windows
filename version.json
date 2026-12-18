@@ -1,7 +1,7 @@
 {
-  "version": "1.2.2",
+  "version": "1.2.3",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "5e34176eaf9706f841401bd503f82c2af7de1cba417bedad27f554bb75684f93",
-  "notes": "Audio Hub: 1-click default playback Output Switcher & live Per-App Volume Mixer with per-app mute"
+  "sha256": "ba5973c1d267822328360d86232f07513f1f81430735f28231ed6a7d614e7908",
+  "notes": "Bluetooth Headphone Battery % badges & live synced .lrc Lyrics Peek in Music island"
 }
