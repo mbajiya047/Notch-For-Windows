@@ -2926,7 +2926,7 @@ class AppleDynamicNotch(QWidget):
         self.clip_search_input.textChanged.connect(lambda _t: self.update_clipboard_island_view())
         bar.addWidget(self.clip_search_input, stretch=1)
 
-        for key, label, bw in (("all", "All", 32), ("text", "Text", 36), ("url", "URL", 34), ("code", "Code", 40)):
+        for key, label, bw in (("all", "All", 28), ("text", "Text", 32), ("url", "URL", 30), ("code", "Code", 36), ("image", "Img", 30)):
             f_btn = QPushButton(label)
             f_btn.setFixedSize(bw, 21)
             f_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -2936,7 +2936,7 @@ class AppleDynamicNotch(QWidget):
             bar.addWidget(f_btn)
 
         self.clip_quick_clear_btn = QPushButton("Clear")
-        self.clip_quick_clear_btn.setFixedSize(40, 21)
+        self.clip_quick_clear_btn.setFixedSize(38, 21)
         self.clip_quick_clear_btn.setToolTip("Clear unpinned clips (pinned items stay saved)")
         self.clip_quick_clear_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.clip_quick_clear_btn.setStyleSheet("""
@@ -2975,17 +2975,53 @@ class AppleDynamicNotch(QWidget):
         self.island_stack.addWidget(page)
         self.update_clipboard_island_view()
 
+    @staticmethod
+    def _build_rounded_thumb(img_path, tw=38, th=24):
+        if not img_path or not os.path.exists(img_path):
+            return None, ""
+        src = QPixmap(img_path)
+        if src.isNull():
+            return None, ""
+        dims = f"{src.width()}×{src.height()}"
+        scaled = src.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+        out = QPixmap(tw, th)
+        out.fill(Qt.GlobalColor.transparent)
+        p = QPainter(out)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        clip = QPainterPath()
+        clip.addRoundedRect(QRectF(0, 0, tw, th), 5.0, 5.0)
+        p.setClipPath(clip)
+        sx = (scaled.width() - tw) // 2
+        sy = (scaled.height() - th) // 2
+        p.drawPixmap(0, 0, scaled, sx, sy, tw, th)
+        p.setClipping(False)
+        p.setPen(QPen(QColor(255, 255, 255, 75), 0.9))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(0.45, 0.45, tw - 0.9, th - 0.9), 5.0, 5.0)
+        p.end()
+        return out, dims
+
     def _build_clip_row(self, item):
         item_id = item["id"]
         content = item["content"]
         ctype = (item.get("content_type") or "text").lower()
         is_pinned = bool(item.get("is_pinned", 0))
-        preview = " ".join(content.splitlines()).strip()
-        if len(preview) > 46:
-            preview = preview[:43] + "..."
+        is_img = (ctype == "image")
+
+        thumb_px = None
+        if is_img:
+            thumb_px, dims = self._build_rounded_thumb(content)
+            preview = f"Screenshot ({dims})" if dims else "Saved Image"
+            tooltip_txt = f"{preview}\nClick to copy image back to clipboard"
+        else:
+            preview = " ".join(content.splitlines()).strip()
+            if len(preview) > 46:
+                preview = preview[:43] + "..."
+            tooltip_txt = content[:500]
 
         row = QFrame()
-        row.setFixedHeight(24)
+        row.setFixedHeight(32 if is_img else 24)
         border_col = "rgba(251, 191, 36, 155)" if is_pinned else "rgba(56, 189, 248, 55)"
         bg_col = "rgba(32, 42, 68, 200)" if is_pinned else "rgba(18, 30, 54, 180)"
         row.setStyleSheet(f"""
@@ -2997,9 +3033,17 @@ class AppleDynamicNotch(QWidget):
         rl.setContentsMargins(5, 0, 4, 0)
         rl.setSpacing(5)
 
+        if thumb_px is not None:
+            thumb_lbl = QLabel()
+            thumb_lbl.setFixedSize(38, 24)
+            thumb_lbl.setPixmap(thumb_px)
+            thumb_lbl.setStyleSheet("background: transparent; border: none;")
+            rl.addWidget(thumb_lbl)
+
         badge_styles = {
             "url": ("URL", "rgba(14, 165, 233, 75)", "#7DD3FC"),
             "code": ("CODE", "rgba(139, 92, 246, 80)", "#DDD6FE"),
+            "image": ("IMG", "rgba(16, 185, 129, 80)", "#6EE7B7"),
             "text": ("TXT", "rgba(100, 116, 139, 75)", "#E2E8F0"),
         }
         b_txt, b_bg, b_fg = badge_styles.get(ctype, badge_styles["text"])
@@ -3010,7 +3054,7 @@ class AppleDynamicNotch(QWidget):
         rl.addWidget(badge)
 
         copy_btn = QPushButton(preview or "(empty)")
-        copy_btn.setToolTip(content[:500])
+        copy_btn.setToolTip(tooltip_txt)
         copy_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         copy_btn.setStyleSheet("""
             QPushButton {
@@ -3019,7 +3063,7 @@ class AppleDynamicNotch(QWidget):
             }
             QPushButton:hover { color: #7DD3FC; }
         """)
-        copy_btn.clicked.connect(lambda _c, txt=content, b=copy_btn, orig=preview: self._copy_clip_row(txt, b, orig))
+        copy_btn.clicked.connect(lambda _c, txt=content, b=copy_btn, orig=preview, img=is_img: self._copy_clip_row(txt, b, orig, is_image=img))
         rl.addWidget(copy_btn, stretch=1)
 
         ago_lbl = QLabel(ClipboardService.format_time_ago(item["created_at"]).replace(" ago", ""))
@@ -3057,9 +3101,13 @@ class AppleDynamicNotch(QWidget):
         except RuntimeError:
             pass
 
-    def _copy_clip_row(self, text, btn, orig_preview):
-        self.clipboard_svc.copy_text(text)
-        btn.setText("Copied to clipboard!")
+    def _copy_clip_row(self, text, btn, orig_preview, is_image=False):
+        if is_image:
+            ok = self.clipboard_svc.copy_image(text)
+            btn.setText("Copied image!" if ok else "Image missing")
+        else:
+            self.clipboard_svc.copy_text(text)
+            btn.setText("Copied to clipboard!")
         QTimer.singleShot(850, lambda b=btn, t=orig_preview: self._restore_btn_text(b, t))
 
     def _toggle_clip_pin(self, item_id):

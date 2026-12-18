@@ -1,8 +1,10 @@
+import hashlib
 import re
 import time
 import os
 import sys
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal, QByteArray, QBuffer, QIODevice, Qt
+from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import QApplication
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -14,6 +16,7 @@ class ClipboardService(QObject):
     def __init__(self):
         super().__init__()
         self.last_text = ""
+        self.last_image_sig = ""
         self._is_monitoring = True
         self.clipboard = QApplication.clipboard()
         self.clipboard.dataChanged.connect(self.on_clipboard_changed)
@@ -24,15 +27,53 @@ class ClipboardService(QObject):
         paused = db.get_setting("clipboard_paused", "0") == "1"
         self._is_monitoring = enabled and not paused
 
+    @staticmethod
+    def _image_signature(img):
+        thumb = img.scaled(64, 64, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        thumb.save(buf, "PNG")
+        buf.close()
+        digest = hashlib.sha256(bytes(ba)).hexdigest()[:14]
+        return f"{img.width()}x{img.height()}_{digest}"
+
     def on_clipboard_changed(self):
         if not self._is_monitoring:
             return
 
         try:
-            text = self.clipboard.text()
-            if not text or not text.strip():
+            text = (self.clipboard.text() or "").strip()
+            mime = self.clipboard.mimeData()
+            if mime and mime.hasImage() and not text:
+                img = self.clipboard.image()
+                if img.isNull():
+                    return
+                sig = self._image_signature(img)
+                if sig == self.last_image_sig:
+                    return
+                self.last_image_sig = sig
+
+                img_dir = db.get_clip_images_dir()
+                os.makedirs(img_dir, exist_ok=True)
+                img_path = os.path.join(img_dir, f"clip_{sig}.png")
+                if not os.path.exists(img_path):
+                    if not img.save(img_path, "PNG"):
+                        return
+
+                item_id = db.add_clipboard_item(img_path, content_type="image")
+                if item_id:
+                    self.item_added.emit({
+                        "id": item_id,
+                        "content": img_path,
+                        "content_type": "image",
+                        "is_pinned": 0,
+                        "created_at": time.time()
+                    })
                 return
-            text = text.strip()
+
+            if not text:
+                return
 
             # Ignore if identical to last captured text to prevent loops
             if text == self.last_text:
@@ -83,6 +124,17 @@ class ClipboardService(QObject):
         """Copies text back to Windows clipboard."""
         self.last_text = text.strip() # prevent re-capturing
         self.clipboard.setText(text)
+        return True
+
+    def copy_image(self, img_path):
+        """Copies a captured screenshot/image file back to Windows clipboard."""
+        if not img_path or not os.path.exists(img_path):
+            return False
+        img = QImage(img_path)
+        if img.isNull():
+            return False
+        self.last_image_sig = self._image_signature(img)
+        self.clipboard.setImage(img)
         return True
 
     @staticmethod

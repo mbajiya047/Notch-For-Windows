@@ -1,7 +1,7 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.1",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "36de7f659dbfcd187cb98230944d2031c7ea47624059aa11b7ac0fdfbd7f2bd8",
-  "notes": "Smarter Clips: scrollable history, live search, All/Text/URL/Code filters, pin-to-top & single-clip delete"
+  "sha256": "93fc575709b0a3a4e2356dde473916b97f772b7300e8f237902d4a7afd11d1b5",
+  "notes": "Screenshot & Image clipboard capture with live rounded thumbnails, Img filter & automatic disk cleanup"
 }

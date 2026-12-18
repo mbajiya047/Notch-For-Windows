@@ -142,6 +142,25 @@ def get_clipboard_items(search_query=None, content_type=None, limit=50):
     conn.close()
     return [dict(r) for r in rows]
 
+def get_clip_images_dir():
+    return os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "clip_images")
+
+def _cleanup_orphan_images(candidate_paths):
+    paths = [p for p in (candidate_paths or []) if p]
+    if not paths:
+        return
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT content FROM clipboard_history WHERE content_type = 'image'")
+    still_used = {r["content"] for r in c.fetchall()}
+    conn.close()
+    for p in set(paths):
+        if p not in still_used and os.path.isfile(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
 def toggle_pin_clipboard(item_id):
     conn = get_connection()
     c = conn.cursor()
@@ -152,17 +171,24 @@ def toggle_pin_clipboard(item_id):
 def delete_clipboard_item(item_id):
     conn = get_connection()
     c = conn.cursor()
+    c.execute("SELECT content, content_type FROM clipboard_history WHERE id = ?", (item_id,))
+    row = c.fetchone()
     c.execute("DELETE FROM clipboard_history WHERE id = ?", (item_id,))
     conn.commit()
     conn.close()
+    if row and row["content_type"] == "image":
+        _cleanup_orphan_images([row["content"]])
 
 def clear_clipboard_history():
     conn = get_connection()
     c = conn.cursor()
+    c.execute("SELECT content FROM clipboard_history WHERE is_pinned = 0 AND content_type = 'image'")
+    old_imgs = [r["content"] for r in c.fetchall()]
     # Keep pinned items or clear all unpinned
     c.execute("DELETE FROM clipboard_history WHERE is_pinned = 0")
     conn.commit()
     conn.close()
+    _cleanup_orphan_images(old_imgs)
 
 def purge_clipboard():
     try:
@@ -175,6 +201,8 @@ def purge_clipboard():
 
     conn = get_connection()
     c = conn.cursor()
+    c.execute("SELECT content FROM clipboard_history WHERE is_pinned = 0 AND content_type = 'image'")
+    img_candidates = [r["content"] for r in c.fetchall()]
 
     # Time based purge (unpinned only)
     if auto_del == "1 hour":
@@ -199,6 +227,7 @@ def purge_clipboard():
 
     conn.commit()
     conn.close()
+    _cleanup_orphan_images(img_candidates)
 
 # Initialize on import
 init_db()
