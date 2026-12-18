@@ -103,6 +103,18 @@ def set_setting(key, value):
     conn.close()
 
 
+def get_all_settings():
+    """Fetches all settings in one SQLite round-trip merged with DEFAULT_SETTINGS."""
+    res = dict(DEFAULT_SETTINGS)
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT key, value FROM settings")
+    for row in c.fetchall():
+        res[row["key"]] = row["value"]
+    conn.close()
+    return res
+
+
 def reset_user_settings(preserve_keys=None):
     """Restores all known settings in DEFAULT_SETTINGS while optionally keeping specific keys."""
     keep = set(preserve_keys or ())

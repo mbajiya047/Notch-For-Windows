@@ -1,7 +1,7 @@
 import os
 import sys
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPoint
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPoint, QPropertyAnimation, QEasingCurve
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QBrush, QPen, QLinearGradient, QPixmap, QIcon, QCursor
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton, QSlider, QHBoxLayout, QVBoxLayout,
@@ -215,6 +215,43 @@ class HotkeyRecorderButton(QPushButton):
         super().focusOutEvent(event)
 
 
+class AppleStudioSlider(QSlider):
+    """Smooth click-anywhere & drag horizontal slider matching Apple Control Center feel."""
+
+    def __init__(self, orientation=Qt.Orientation.Horizontal, parent=None):
+        super().__init__(orientation, parent)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+
+    def _val_from_x(self, pos_x):
+        w = max(1.0, float(self.width()) - 14.0)
+        ratio = max(0.0, min(1.0, (float(pos_x) - 7.0) / w))
+        return int(round(self.minimum() + ratio * (self.maximum() - self.minimum())))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setSliderDown(True)
+            self.setValue(self._val_from_x(event.position().x()))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.isSliderDown():
+            self.setValue(self._val_from_x(event.position().x()))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.isSliderDown():
+            self.setValue(self._val_from_x(event.position().x()))
+            self.setSliderDown(False)
+            self.sliderReleased.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class NotchCustomizerWindow(QWidget):
     """Frameless Apple-glass Customizer Studio that edits & previews DynamicNotch settings live."""
 
@@ -222,6 +259,11 @@ class NotchCustomizerWindow(QWidget):
         super().__init__()
         self.notch = notch_window
         self._drag_offset = None
+        self._bg_cache = None
+        self._bg_dpr = None
+        self._settings_cache = {}
+        self._startup_cached = None
+        self._last_screens_sig = None
         self._tab_buttons = []
         self._theme_buttons = {}
         self._pill_buttons = {}
@@ -230,6 +272,17 @@ class NotchCustomizerWindow(QWidget):
         self._clip_limit_buttons = {}
         self._clip_age_buttons = {}
         self._focus_preset_buttons = {}
+
+        # Debounce SQLite commits while dragging sliders (60 FPS live preview -> 1 clean write)
+        self._pending_db_writes = {}
+        self._db_flush_timer = QTimer(self)
+        self._db_flush_timer.setSingleShot(True)
+        self._db_flush_timer.setInterval(140)
+        self._db_flush_timer.timeout.connect(self._flush_pending_writes)
+
+        self._open_anim = QPropertyAnimation(self, b"windowOpacity")
+        self._open_anim.setDuration(155)
+        self._open_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         self.setWindowTitle("DynamicNotch Customizer Studio")
         if app_icon is not None:
@@ -242,7 +295,7 @@ class NotchCustomizerWindow(QWidget):
         self.setFixedSize(560, 610)
 
         self._build_ui()
-        self.sync_from_db()
+        self.sync_from_db(refresh_startup=True)
 
     # ------------------------------------------
     # Shared UI Factories (Zero Duplication)
@@ -285,6 +338,10 @@ class NotchCustomizerWindow(QWidget):
 
     @staticmethod
     def _style_choice_btn(btn, active, align_left=False):
+        state_key = (bool(active), bool(align_left))
+        if btn.property("_dn_btn_state") == state_key:
+            return
+        btn.setProperty("_dn_btn_state", state_key)
         align_css = "text-align: left; padding: 0 11px;" if align_left else "padding: 0 10px;"
         if active:
             btn.setStyleSheet(f"""
@@ -471,11 +528,12 @@ class NotchCustomizerWindow(QWidget):
         glow_card, glow_lay = self._make_card("Border & Ambient Glow Intensity", "0% subtle — 150% vivid")
         glow_row = QHBoxLayout()
         glow_row.setSpacing(10)
-        self.glow_slider = QSlider(Qt.Orientation.Horizontal)
+        self.glow_slider = AppleStudioSlider(Qt.Orientation.Horizontal)
         self.glow_slider.setRange(0, 150)
         self.glow_slider.setSingleStep(5)
         self._style_slider(self.glow_slider)
         self.glow_slider.valueChanged.connect(self._on_glow_changed)
+        self.glow_slider.sliderReleased.connect(self._flush_pending_writes)
         glow_row.addWidget(self.glow_slider, stretch=1)
 
         self.glow_val_lbl = QLabel("100%")
@@ -536,10 +594,11 @@ class NotchCustomizerWindow(QWidget):
             "font-size: 11px; font-weight: 600;"
         )
         offset_row.addWidget(off_lbl)
-        self.offset_slider = QSlider(Qt.Orientation.Horizontal)
+        self.offset_slider = AppleStudioSlider(Qt.Orientation.Horizontal)
         self.offset_slider.setRange(0, 24)
         self._style_slider(self.offset_slider)
         self.offset_slider.valueChanged.connect(self._on_offset_changed)
+        self.offset_slider.sliderReleased.connect(self._flush_pending_writes)
         offset_row.addWidget(self.offset_slider, stretch=1)
         self.offset_val_lbl = QLabel("0 px")
         self.offset_val_lbl.setFixedWidth(48)
@@ -734,17 +793,25 @@ class NotchCustomizerWindow(QWidget):
             self._style_choice_btn(btn, i == idx)
 
     def _rebuild_monitor_buttons(self, selected_idx):
+        screens = QApplication.screens()
+        if not screens:
+            return
+        safe_idx = selected_idx if 0 <= selected_idx < len(screens) else 0
+        primary = QApplication.primaryScreen()
+        sig = tuple((s.geometry().x(), s.geometry().y(), s.geometry().width(), s.geometry().height(), s == primary) for s in screens)
+
+        if sig == self._last_screens_sig and self._monitor_buttons:
+            for i, b in self._monitor_buttons:
+                self._style_choice_btn(b, i == safe_idx)
+            return
+
+        self._last_screens_sig = sig
         while self.monitor_host.count():
             ch = self.monitor_host.takeAt(0)
             if ch.widget() is not None:
                 ch.widget().deleteLater()
         self._monitor_buttons = []
 
-        screens = QApplication.screens()
-        if not screens:
-            return
-        safe_idx = selected_idx if 0 <= selected_idx < len(screens) else 0
-        primary = QApplication.primaryScreen()
         for i, scr in enumerate(screens):
             geo = scr.geometry()
             tag = "Primary" if scr == primary else f"Display {i + 1}"
@@ -757,13 +824,14 @@ class NotchCustomizerWindow(QWidget):
             self.monitor_host.addWidget(b, i // 2, i % 2)
             self._monitor_buttons.append((i, b))
 
-    def sync_from_db(self):
-        cur_theme = db.get_setting("theme_preset", "auto")
+    def _apply_cached_ui(self, refresh_startup=False):
+        s = self._settings_cache
+        cur_theme = s.get("theme_preset", "auto")
         for k, btn in self._theme_buttons.items():
             self._style_choice_btn(btn, k == cur_theme, align_left=True)
 
         try:
-            glow_pct = max(0, min(150, int(db.get_setting("glow_intensity", "100"))))
+            glow_pct = max(0, min(150, int(s.get("glow_intensity", "100"))))
         except ValueError:
             glow_pct = 100
         self.glow_slider.blockSignals(True)
@@ -772,27 +840,31 @@ class NotchCustomizerWindow(QWidget):
         self.glow_val_lbl.setText(f"{glow_pct}%")
 
         for k, title, _tip in _PILL_MODULE_ITEMS:
-            on = db.get_setting(k, "1") == "1"
+            on = s.get(k, "1") == "1"
             btn = self._pill_buttons[k]
-            btn.setText(f"{title}: {'On' if on else 'Off'}")
+            want_txt = f"{title}: {'On' if on else 'Off'}"
+            if btn.text() != want_txt:
+                btn.setText(want_txt)
             self._style_choice_btn(btn, on)
 
-        is_24h = db.get_setting("clock_24h", "1") == "1"
-        self.clock_fmt_btn.setText(f"Clock: {'24-Hour' if is_24h else '12-Hour'}")
+        is_24h = s.get("clock_24h", "1") == "1"
+        want_clk = f"Clock: {'24-Hour' if is_24h else '12-Hour'}"
+        if self.clock_fmt_btn.text() != want_clk:
+            self.clock_fmt_btn.setText(want_clk)
         self._style_choice_btn(self.clock_fmt_btn, True)
 
-        focus_min = db.get_setting("timer_focus_min", "25")
+        focus_min = s.get("timer_focus_min", "25")
         for val, fb in self._focus_preset_buttons.items():
             self._style_choice_btn(fb, val == focus_min)
 
         try:
-            mon_idx = int(db.get_setting("monitor_index", "0"))
+            mon_idx = int(s.get("monitor_index", "0"))
         except ValueError:
             mon_idx = 0
         self._rebuild_monitor_buttons(mon_idx)
 
         try:
-            top_off = max(0, min(24, int(db.get_setting("top_offset_px", "0"))))
+            top_off = max(0, min(24, int(s.get("top_offset_px", "0"))))
         except ValueError:
             top_off = 0
         self.offset_slider.blockSignals(True)
@@ -800,48 +872,69 @@ class NotchCustomizerWindow(QWidget):
         self.offset_slider.blockSignals(False)
         self.offset_val_lbl.setText(f"{top_off} px")
 
-        hk = db.get_setting("hotkey", "ctrl+space")
+        hk = s.get("hotkey", "ctrl+space")
         self.hotkey_recorder.set_hotkey(hk)
         self.hotkey_status_lbl.setText(f"Active shortcut: {_format_hotkey_label(hk)}")
 
-        hover_on = db.get_setting("open_on_hover", "1") == "1"
+        hover_on = s.get("open_on_hover", "1") == "1"
         self.hover_open_btn.setText(f"Open on Hover: {'On' if hover_on else 'Click Only'}")
         self._style_choice_btn(self.hover_open_btn, hover_on)
 
-        hud_on = db.get_setting("hud_popups_enabled", "1") == "1"
+        hud_on = s.get("hud_popups_enabled", "1") == "1"
         self.hud_popup_btn.setText(f"Hardware HUD Popups: {'On' if hud_on else 'Off'}")
         self._style_choice_btn(self.hud_popup_btn, hud_on)
 
-        delay_val = db.get_setting("auto_collapse_ms", "180")
+        delay_val = s.get("auto_collapse_ms", "180")
         for val, b in self._collapse_buttons.items():
             self._style_choice_btn(b, val == delay_val)
 
-        clip_paused = db.get_setting("clipboard_paused", "0") == "1"
+        clip_paused = s.get("clipboard_paused", "0") == "1"
         self.clip_capture_btn.setText(f"Capture: {'Paused' if clip_paused else 'Active'}")
         self._style_choice_btn(self.clip_capture_btn, not clip_paused)
 
-        max_clips = db.get_setting("max_clipboard_items", "50")
+        max_clips = s.get("max_clipboard_items", "50")
         for val, b in self._clip_limit_buttons.items():
             self._style_choice_btn(b, val == max_clips)
 
-        auto_del = db.get_setting("auto_delete_days", "never")
+        auto_del = s.get("auto_delete_days", "never")
         for val, b in self._clip_age_buttons.items():
             self._style_choice_btn(b, val == auto_del)
 
-        startup_on = startup_service.is_startup_enabled()
+        if refresh_startup or self._startup_cached is None:
+            self._startup_cached = startup_service.is_startup_enabled()
+        startup_on = bool(self._startup_cached)
         self.startup_btn.setText(f"Windows Startup: {'On' if startup_on else 'Off'}")
         self._style_choice_btn(self.startup_btn, startup_on)
 
-        auto_upd = db.get_setting("auto_update_check", "1") == "1"
+        auto_upd = s.get("auto_update_check", "1") == "1"
         self.auto_upd_btn.setText(f"Auto-Check Updates: {'On' if auto_upd else 'Off'}")
         self._style_choice_btn(self.auto_upd_btn, auto_upd)
+
+    def sync_from_db(self, refresh_startup=True):
+        self._settings_cache = db.get_all_settings()
+        self._apply_cached_ui(refresh_startup=refresh_startup)
+
+    def _flush_pending_writes(self):
+        if not self._pending_db_writes:
+            return
+        items = list(self._pending_db_writes.items())
+        self._pending_db_writes.clear()
+        for k, v in items:
+            db.set_setting(k, v)
+
+    def _commit_setting(self, key, val, msg=None, refresh_clipboard=False):
+        sval = str(val)
+        self._settings_cache[key] = sval
+        db.set_setting(key, sval)
+        self._apply_cached_ui(refresh_startup=False)
+        self._notify_notch(msg, refresh_clipboard=refresh_clipboard)
 
     def _notify_notch(self, msg=None, refresh_clipboard=False):
         if msg:
             self.footer_status.setText(msg)
         if self.notch is not None:
             if hasattr(self.notch, "apply_user_preferences"):
-                self.notch.apply_user_preferences()
+                self.notch.apply_user_preferences(settings=dict(self._settings_cache))
             if refresh_clipboard:
                 if hasattr(self.notch, "clipboard_svc"):
                     self.notch.clipboard_svc.load_settings()
@@ -850,49 +943,52 @@ class NotchCustomizerWindow(QWidget):
                     self.notch.update_clipboard_island_view()
 
     def _set_theme(self, key):
-        db.set_setting("theme_preset", key)
-        self.sync_from_db()
         label = NOTCH_THEME_PRESETS.get(key, ("Custom",))[0]
-        self._notify_notch(f"Applied theme: {label}")
+        self._commit_setting("theme_preset", key, f"Applied theme: {label}")
 
     def _on_glow_changed(self, val):
-        db.set_setting("glow_intensity", str(val))
+        sval = str(val)
+        self._settings_cache["glow_intensity"] = sval
         self.glow_val_lbl.setText(f"{val}%")
-        self._notify_notch(f"Glow intensity set to {val}%")
+        self.footer_status.setText(f"Glow intensity set to {val}%")
+        if self.notch is not None and hasattr(self.notch, "set_live_glow_intensity"):
+            self.notch.set_live_glow_intensity(val)
+        self._pending_db_writes["glow_intensity"] = sval
+        self._db_flush_timer.start()
 
     def _toggle_pill_module(self, key):
-        cur_on = db.get_setting(key, "1") == "1"
+        cur_on = self._settings_cache.get(key, "1") == "1"
         if cur_on:
-            enabled_count = sum(1 for k, _, _ in _PILL_MODULE_ITEMS if db.get_setting(k, "1") == "1")
+            enabled_count = sum(1 for k, _, _ in _PILL_MODULE_ITEMS if self._settings_cache.get(k, "1") == "1")
             if enabled_count <= 1:
                 self.footer_status.setText("Keep at least 1 widget visible on the pill")
                 return
-        db.set_setting(key, "0" if cur_on else "1")
-        self.sync_from_db()
-        self._notify_notch("Updated collapsed pill layout")
+        self._commit_setting(key, "0" if cur_on else "1", "Updated collapsed pill layout")
 
     def _toggle_clock_format(self):
-        cur_24h = db.get_setting("clock_24h", "1") == "1"
-        db.set_setting("clock_24h", "0" if cur_24h else "1")
-        self.sync_from_db()
-        self._notify_notch(f"Clock switched to {'12-Hour' if cur_24h else '24-Hour'} format")
+        cur_24h = self._settings_cache.get("clock_24h", "1") == "1"
+        self._commit_setting("clock_24h", "0" if cur_24h else "1", f"Clock switched to {'12-Hour' if cur_24h else '24-Hour'} format")
 
     def _set_focus_preset(self, mins_str):
+        self._settings_cache["timer_focus_min"] = str(mins_str)
         db.set_setting("timer_focus_min", str(mins_str))
-        self.sync_from_db()
+        self._apply_cached_ui(refresh_startup=False)
         if self.notch is not None and hasattr(self.notch, "timer_ctrl"):
             self.notch.timer_ctrl.reload_idle_presets()
         self.footer_status.setText(f"Default Focus timer set to {mins_str} min")
 
     def _set_monitor(self, idx):
-        db.set_setting("monitor_index", str(idx))
-        self.sync_from_db()
-        self._notify_notch(f"Moved notch to Display {idx + 1}")
+        self._commit_setting("monitor_index", str(idx), f"Moved notch to Display {idx + 1}")
 
     def _on_offset_changed(self, val):
-        db.set_setting("top_offset_px", str(val))
+        sval = str(val)
+        self._settings_cache["top_offset_px"] = sval
         self.offset_val_lbl.setText(f"{val} px")
-        self._notify_notch(f"Top gap set to {val} px")
+        self.footer_status.setText(f"Top gap set to {val} px")
+        if self.notch is not None and hasattr(self.notch, "set_live_top_offset"):
+            self.notch.set_live_top_offset(val)
+        self._pending_db_writes["top_offset_px"] = sval
+        self._db_flush_timer.start()
 
     def _on_hotkey_hint(self, msg, is_error):
         color = "#FCA5A5" if is_error else "#7DD3FC"
@@ -910,38 +1006,33 @@ class NotchCustomizerWindow(QWidget):
             db.set_setting("hotkey", combo)
 
         if ok:
-            self.sync_from_db()
+            self._settings_cache["hotkey"] = combo
+            self._apply_cached_ui(refresh_startup=False)
             self._on_hotkey_hint(f"Saved shortcut: {_format_hotkey_label(combo)}", False)
             self.footer_status.setText(f"Hotkey updated to {_format_hotkey_label(combo)}")
         else:
             self._on_hotkey_hint(f"Could not bind '{_format_hotkey_label(combo)}' — kept previous", True)
 
     def _toggle_bool_setting(self, key):
-        cur = db.get_setting(key, "1") == "1"
-        db.set_setting(key, "0" if cur else "1")
-        self.sync_from_db()
-        self._notify_notch("Updated notch interaction preference")
+        cur = self._settings_cache.get(key, "1") == "1"
+        self._commit_setting(key, "0" if cur else "1", "Updated notch interaction preference")
 
     def _set_collapse_delay(self, ms_val):
-        db.set_setting("auto_collapse_ms", str(ms_val))
-        self.sync_from_db()
-        self._notify_notch(f"Auto-collapse delay set to {ms_val} ms")
+        self._commit_setting("auto_collapse_ms", str(ms_val), f"Auto-collapse delay set to {ms_val} ms")
 
     def _toggle_clipboard_pause(self):
-        cur = db.get_setting("clipboard_paused", "0") == "1"
-        db.set_setting("clipboard_paused", "0" if cur else "1")
-        self.sync_from_db()
-        self._notify_notch("Clipboard capture resumed" if cur else "Clipboard capture paused", refresh_clipboard=True)
+        cur = self._settings_cache.get("clipboard_paused", "0") == "1"
+        self._commit_setting(
+            "clipboard_paused", "0" if cur else "1",
+            "Clipboard capture resumed" if cur else "Clipboard capture paused",
+            refresh_clipboard=True,
+        )
 
     def _set_clip_limit(self, val):
-        db.set_setting("max_clipboard_items", str(val))
-        self.sync_from_db()
-        self._notify_notch(f"Max clipboard items set to {val}", refresh_clipboard=True)
+        self._commit_setting("max_clipboard_items", str(val), f"Max clipboard items set to {val}", refresh_clipboard=True)
 
     def _set_clip_age(self, val):
-        db.set_setting("auto_delete_days", str(val))
-        self.sync_from_db()
-        self._notify_notch(f"Auto-delete rule updated ({val})", refresh_clipboard=True)
+        self._commit_setting("auto_delete_days", str(val), f"Auto-delete rule updated ({val})", refresh_clipboard=True)
 
     def _clear_clips_now(self):
         if self.notch is not None and hasattr(self.notch, "on_clear_clips_clicked"):
@@ -953,17 +1044,16 @@ class NotchCustomizerWindow(QWidget):
         QTimer.singleShot(1100, lambda: self.clip_clear_btn.setText("Clear Unpinned Clips"))
 
     def _toggle_startup(self):
-        cur = startup_service.is_startup_enabled()
+        cur = bool(self._startup_cached) if self._startup_cached is not None else startup_service.is_startup_enabled()
         if startup_service.set_startup_enabled(not cur):
-            db.set_setting("start_with_windows", "1" if not cur else "0")
-        self.sync_from_db()
-        self._notify_notch("Updated Windows startup preference")
+            self._startup_cached = not cur
+            self._commit_setting("start_with_windows", "1" if not cur else "0", "Updated Windows startup preference")
+        else:
+            self._apply_cached_ui(refresh_startup=True)
 
     def _toggle_auto_update(self):
-        cur = db.get_setting("auto_update_check", "1") == "1"
-        db.set_setting("auto_update_check", "0" if cur else "1")
-        self.sync_from_db()
-        self._notify_notch("Updated auto-check preference")
+        cur = self._settings_cache.get("auto_update_check", "1") == "1"
+        self._commit_setting("auto_update_check", "0" if cur else "1", "Updated auto-check preference")
 
     def _open_update_check(self):
         if self.notch is not None:
@@ -973,15 +1063,19 @@ class NotchCustomizerWindow(QWidget):
         self.footer_status.setText("Checking GitHub releases in DynamicNotch...")
 
     def _on_reset_defaults(self):
+        self._pending_db_writes.clear()
+        self._db_flush_timer.stop()
         db.reset_user_settings()
         startup_service.set_startup_enabled(False)
+        self._startup_cached = False
         if self.notch is not None and hasattr(self.notch, "update_hotkey"):
             self.notch.update_hotkey(db.get_setting("hotkey", "ctrl+space"))
-        self.sync_from_db()
+        self.sync_from_db(refresh_startup=False)
         self._notify_notch("Restored all settings to factory defaults", refresh_clipboard=True)
 
     def show_centered(self):
-        self.sync_from_db()
+        self._flush_pending_writes()
+        self.sync_from_db(refresh_startup=True)
         scr = QApplication.primaryScreen()
         if self.notch is not None and hasattr(self.notch, "_target_screen"):
             scr = self.notch._target_screen() or scr
@@ -990,12 +1084,21 @@ class NotchCustomizerWindow(QWidget):
             x = geo.x() + (geo.width() - self.width()) // 2
             y = geo.y() + max(48, (geo.height() - self.height()) // 2)
             self.move(x, y)
+        self._open_anim.stop()
+        self.setWindowOpacity(0.0)
         self.show()
         self.raise_()
         self.activateWindow()
+        self._open_anim.setStartValue(0.0)
+        self._open_anim.setEndValue(1.0)
+        self._open_anim.start()
+
+    def closeEvent(self, event):
+        self._flush_pending_writes()
+        super().closeEvent(event)
 
     # ------------------------------------------
-    # Dragging & Translucent Glass Paint
+    # Dragging & Cached High-DPI Glass Paint
     # ------------------------------------------
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 64:
@@ -1011,8 +1114,16 @@ class NotchCustomizerWindow(QWidget):
         self._drag_offset = None
         super().mouseReleaseEvent(event)
 
-    def paintEvent(self, event):
-        p = QPainter(self)
+    def _ensure_bg_cache(self):
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        if self._bg_cache is not None and self._bg_dpr == dpr:
+            return
+        self._bg_dpr = dpr
+        pix = QPixmap(int(round(self.width() * dpr)), int(round(self.height() * dpr)))
+        pix.setDevicePixelRatio(dpr)
+        pix.fill(Qt.GlobalColor.transparent)
+
+        p = QPainter(pix)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self.rect().adjusted(1, 1, -1, -1)
         path = QPainterPath()
@@ -1037,3 +1148,10 @@ class NotchCustomizerWindow(QWidget):
         p.drawPath(path)
         p.setPen(QPen(QColor(255, 255, 255, 195), 0.9))
         p.drawPath(path)
+        p.end()
+        self._bg_cache = pix
+
+    def paintEvent(self, event):
+        self._ensure_bg_cache()
+        p = QPainter(self)
+        p.drawPixmap(0, 0, self._bg_cache)

@@ -2643,33 +2643,34 @@ class AppleDynamicNotch(QWidget):
     def get_notch_size(self):
         return self._current_size
 
-    def _load_pref_flags(self):
-        self._theme_preset = db.get_setting("theme_preset", "auto")
+    def _load_pref_flags(self, settings=None):
+        s = settings if settings is not None else db.get_all_settings()
+        self._theme_preset = s.get("theme_preset", "auto")
         try:
-            self._glow_intensity = max(0, min(150, int(db.get_setting("glow_intensity", "100")))) / 100.0
+            self._glow_intensity = max(0, min(150, int(s.get("glow_intensity", "100")))) / 100.0
         except ValueError:
             self._glow_intensity = 1.0
         try:
-            self._monitor_index = max(0, int(db.get_setting("monitor_index", "0")))
+            self._monitor_index = max(0, int(s.get("monitor_index", "0")))
         except ValueError:
             self._monitor_index = 0
         try:
-            self._top_offset_px = max(0, min(24, int(db.get_setting("top_offset_px", "0"))))
+            self._top_offset_px = max(0, min(24, int(s.get("top_offset_px", "0"))))
         except ValueError:
             self._top_offset_px = 0
-        self._open_on_hover = db.get_setting("open_on_hover", "1") == "1"
-        self._hud_popups_enabled = db.get_setting("hud_popups_enabled", "1") == "1"
-        self._clock_24h = db.get_setting("clock_24h", "1") == "1"
+        self._open_on_hover = s.get("open_on_hover", "1") == "1"
+        self._hud_popups_enabled = s.get("hud_popups_enabled", "1") == "1"
+        self._clock_24h = s.get("clock_24h", "1") == "1"
         try:
-            self._auto_collapse_ms = max(120, min(5000, int(db.get_setting("auto_collapse_ms", "180"))))
+            self._auto_collapse_ms = max(120, min(5000, int(s.get("auto_collapse_ms", "180"))))
         except ValueError:
             self._auto_collapse_ms = 180
         self._pill_vis = {
-            "battery": db.get_setting("pill_show_battery", "1") == "1",
-            "face": db.get_setting("pill_show_face", "1") == "1",
-            "wave": db.get_setting("pill_show_wave", "1") == "1",
-            "clock": db.get_setting("pill_show_clock", "1") == "1",
-            "privacy": db.get_setting("pill_show_privacy", "1") == "1",
+            "battery": s.get("pill_show_battery", "1") == "1",
+            "face": s.get("pill_show_face", "1") == "1",
+            "wave": s.get("pill_show_wave", "1") == "1",
+            "clock": s.get("pill_show_clock", "1") == "1",
+            "privacy": s.get("pill_show_privacy", "1") == "1",
         }
         if not any(self._pill_vis[k] for k in ("battery", "face", "wave", "clock", "privacy")):
             self._pill_vis["battery"] = True
@@ -2949,16 +2950,36 @@ class AppleDynamicNotch(QWidget):
         else:
             self._glow_lerp_active = True
 
-    def apply_user_preferences(self):
-        """Reloads persisted customization settings and applies them live without restarting."""
-        self._load_pref_flags()
+    def set_live_glow_intensity(self, pct):
+        """Updates notch glow brightness live at 60 FPS with zero SQLite disk I/O."""
+        self._glow_intensity = max(0, min(150, int(pct))) / 100.0
+        self.update()
+
+    def set_live_top_offset(self, px):
+        """Updates notch vertical top gap live at 60 FPS with zero SQLite disk I/O."""
+        self._top_offset_px = max(0, min(24, int(px)))
         self.apply_centering(self.COLLAPSED_W, self.COLLAPSED_H)
-        self._sync_collapsed_modules(animate=True)
-        self._apply_theme_target(immediate=False)
+
+    def apply_user_preferences(self, settings=None):
+        """Reloads persisted customization settings and applies them live without restarting."""
+        prev_mon = getattr(self, "_monitor_index", 0)
+        prev_off = getattr(self, "_top_offset_px", 0)
+        prev_vis = dict(getattr(self, "_pill_vis", {}))
+        prev_24h = getattr(self, "_clock_24h", True)
+        prev_theme = getattr(self, "_theme_preset", "auto")
+
+        self._load_pref_flags(settings=settings)
+
+        if self._monitor_index != prev_mon or self._top_offset_px != prev_off:
+            self.apply_centering(self.COLLAPSED_W, self.COLLAPSED_H)
+        if self._pill_vis != prev_vis or self._clock_24h != prev_24h:
+            self._sync_collapsed_modules(animate=True)
+        if self._theme_preset != prev_theme:
+            self._apply_theme_target(immediate=False)
         if hasattr(self, "timer_ctrl"):
             self.timer_ctrl.reload_idle_presets()
         self.update_system_stats(initial=True)
-        if hasattr(self, "s_startup_btn"):
+        if self.active_island_mode == 3 and hasattr(self, "s_startup_btn"):
             self._refresh_settings_labels()
         self.update()
 
