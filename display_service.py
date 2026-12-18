@@ -2,7 +2,6 @@ import threading
 import time
 import pythoncom
 from PyQt6.QtCore import QObject, pyqtSignal, QThread
-from PyQt6.QtGui import QGuiApplication
 
 
 class BrightnessSetWorker(QThread):
@@ -157,9 +156,6 @@ class DisplayController(QObject):
             self._cached_brightness = val
             self.brightness_changed.emit(val)
 
-    def get_cached_brightness(self):
-        return self._cached_brightness
-
     def get_brightness(self):
         return self._cached_brightness
 
@@ -180,36 +176,3 @@ class DisplayController(QObject):
             self._set_worker.stop()
         if self._monitor.isRunning():
             self._monitor.stop()
-
-    @staticmethod
-    def get_screens_info():
-        screens = QGuiApplication.screens()
-        info = []
-        for i, sc in enumerate(screens):
-            geom = sc.geometry()
-            is_primary = (sc == QGuiApplication.primaryScreen())
-            info.append({
-                "index": i,
-                "name": sc.name(),
-                "width": geom.width(),
-                "height": geom.height(),
-                "x": geom.x(),
-                "y": geom.y(),
-                "is_primary": is_primary
-            })
-        return info
-
-    @staticmethod
-    def get_notch_position(notch_width, notch_height, display_mode="primary"):
-        screens = QGuiApplication.screens()
-        target_screen = QGuiApplication.primaryScreen()
-        if display_mode != "primary" and len(screens) > 1:
-            for s in screens:
-                if s != QGuiApplication.primaryScreen():
-                    target_screen = s
-                    break
-
-        geom = target_screen.geometry()
-        x = geom.x() + (geom.width() - notch_width) // 2
-        y = geom.y()
-        return x, y

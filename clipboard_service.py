@@ -10,7 +10,6 @@ import database as db
 
 class ClipboardService(QObject):
     item_added = pyqtSignal(dict) # new clipboard item dict
-    monitoring_toggled = pyqtSignal(bool)
 
     def __init__(self):
         super().__init__()
@@ -24,17 +23,6 @@ class ClipboardService(QObject):
         enabled = db.get_setting("clipboard_enabled", "1") == "1"
         paused = db.get_setting("clipboard_paused", "0") == "1"
         self._is_monitoring = enabled and not paused
-
-    def is_monitoring(self):
-        return self._is_monitoring
-
-    def toggle_pause(self):
-        current_paused = db.get_setting("clipboard_paused", "0") == "1"
-        new_paused = not current_paused
-        db.set_setting("clipboard_paused", "1" if new_paused else "0")
-        self._is_monitoring = not new_paused
-        self.monitoring_toggled.emit(self._is_monitoring)
-        return self._is_monitoring
 
     def on_clipboard_changed(self):
         if not self._is_monitoring:

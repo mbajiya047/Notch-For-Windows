@@ -1,7 +1,7 @@
 {
-  "version": "1.1.5",
+  "version": "1.1.6",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "14afccf78902f8fed0274b3c5def54cf076fd0289ffa057aa18b1b0794b4f20d",
-  "notes": "Persistent DB path for portable EXE, requirements.txt, spec tracking & updated README"
+  "sha256": "a7446807eeb12e799bf3ae19a5ac3185b7fc601aad44d118ebff497b12760e9a",
+  "notes": "Temporary Hardware HUD popups (Volume/Mute/Brightness/Charging) and reduced 37MB build"
 }

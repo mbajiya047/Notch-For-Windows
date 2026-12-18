@@ -1,7 +1,6 @@
 import sqlite3
 import os
 import sys
-import json
 import time
 
 
@@ -26,7 +25,6 @@ def _resolve_db_path():
 DB_PATH = _resolve_db_path()
 
 DEFAULT_SETTINGS = {
-    "theme": "dark",
     "hotkey": "ctrl+space",
     "start_with_windows": "0",
     "auto_update_check": "1",
@@ -34,9 +32,6 @@ DEFAULT_SETTINGS = {
     "clipboard_paused": "0",
     "max_clipboard_items": "50",
     "auto_delete_days": "never",
-    "notch_display": "primary",
-    "volume_step": "5",
-    "animation_speed": "normal"
 }
 
 def get_connection():
@@ -92,17 +87,6 @@ def set_setting(key, value):
     conn.commit()
     conn.close()
 
-def get_all_settings():
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute("SELECT key, value FROM settings")
-    rows = c.fetchall()
-    conn.close()
-    res = dict(DEFAULT_SETTINGS)
-    for r in rows:
-        res[r["key"]] = r["value"]
-    return res
-
 # --- Clipboard History ---
 def add_clipboard_item(content, content_type="text"):
     if not content or not content.strip():
@@ -156,20 +140,6 @@ def get_clipboard_items(search_query=None, limit=50):
     conn.close()
     return [dict(r) for r in rows]
 
-def toggle_pin_clipboard(item_id):
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute("UPDATE clipboard_history SET is_pinned = 1 - is_pinned WHERE id = ?", (item_id,))
-    conn.commit()
-    conn.close()
-
-def delete_clipboard_item(item_id):
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute("DELETE FROM clipboard_history WHERE id = ?", (item_id,))
-    conn.commit()
-    conn.close()
-
 def clear_clipboard_history():
     conn = get_connection()
     c = conn.cursor()
@@ -211,37 +181,6 @@ def purge_clipboard():
         )
     """, (max_items,))
 
-    conn.commit()
-    conn.close()
-
-# --- Data Export / Import ---
-def export_all_data():
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute("SELECT key, value FROM settings")
-    settings = {r["key"]: r["value"] for r in c.fetchall()}
-    c.execute("SELECT content, content_type, is_pinned, created_at FROM clipboard_history")
-    clipboard = [dict(r) for r in c.fetchall()]
-    conn.close()
-    return json.dumps({
-        "settings": settings,
-        "clipboard": clipboard,
-        "exported_at": time.time()
-    }, indent=2)
-
-def import_data(json_str):
-    data = json.loads(json_str)
-    conn = get_connection()
-    c = conn.cursor()
-    if "settings" in data:
-        for k, v in data["settings"].items():
-            c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, str(v)))
-    if "clipboard" in data:
-        for item in data["clipboard"]:
-            c.execute(
-                "INSERT INTO clipboard_history (content, content_type, is_pinned, created_at) VALUES (?, ?, ?, ?)",
-                (item["content"], item.get("content_type", "text"), item.get("is_pinned", 0), item.get("created_at", time.time()))
-            )
     conn.commit()
     conn.close()
 

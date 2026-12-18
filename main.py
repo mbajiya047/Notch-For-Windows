@@ -5,8 +5,6 @@ import random
 import ctypes
 from ctypes import wintypes
 import time
-import threading
-import psutil
 
 # Per-monitor High DPI awareness
 try:
@@ -15,18 +13,17 @@ except Exception:
     pass
 
 from PyQt6.QtCore import (
-    Qt, QTimer, QPoint, QPointF, QRect, QRectF, QPropertyAnimation, QEasingCurve,
-    pyqtProperty, pyqtSignal, QTime, QDate, QSize
+    Qt, QTimer, QPointF, QRect, QRectF, QPropertyAnimation, QEasingCurve,
+    pyqtProperty, pyqtSignal, QTime, QSize
 )
 from PyQt6.QtGui import (
     QPainter, QColor, QBrush, QPen, QPainterPath, QFont, QFontMetricsF, QIcon,
     QLinearGradient, QRadialGradient, QTransform, QAction, QCursor, QPixmap, QRegion
 )
 from PyQt6.QtWidgets import (
-    QApplication, QWidget, QLabel, QPushButton, QSlider, QLineEdit,
+    QApplication, QWidget, QLabel, QPushButton,
     QHBoxLayout, QVBoxLayout, QStackedWidget, QSystemTrayIcon,
-    QMenu, QGraphicsDropShadowEffect, QFrame, QScrollArea, QComboBox,
-    QCheckBox, QFileDialog, QMessageBox, QSizePolicy, QGraphicsOpacityEffect
+    QMenu, QFrame
 )
 
 # Add current directory to path for clean modular imports
@@ -150,30 +147,6 @@ class AppleBatteryWidget(QWidget):
             bolt.closeSubpath()
             painter.setBrush(QBrush(QColor(74, 222, 128)))
             painter.drawPath(bolt)
-
-
-class AppleCameraDotWidget(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(14, 14)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        # Outer bezel
-        painter.setPen(QPen(QColor(38, 42, 53), 1.0))
-        painter.setBrush(QBrush(QColor(8, 10, 14)))
-        painter.drawEllipse(QRectF(1.0, 1.0, 11.0, 11.0))
-
-        # Inner lens aperture
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor(2, 3, 5)))
-        painter.drawEllipse(QRectF(3.0, 3.0, 7.0, 7.0))
-
-        # Optical lens blue-violet reflection
-        painter.setBrush(QBrush(QColor(59, 130, 246, 200)))
-        painter.drawEllipse(QRectF(5.0, 5.0, 2.0, 2.0))
 
 
 class AppleFaceCompanionWidget(QWidget):
@@ -1041,20 +1014,6 @@ class AppleVectorLabel(QWidget):
     def text(self):
         return self._raw_text
 
-    def setColor(self, color):
-        self._color = color
-        self.update()
-
-    def setFontConfig(self, font_size, font_weight, color=None):
-        self._font_size = font_size
-        self._font_weight = font_weight
-        self._font = QFont("Segoe UI Variable Display", font_size, font_weight)
-        if color:
-            self._color = color
-        fm = QFontMetricsF(self._font)
-        self.setFixedHeight(int(fm.height()) + 2)
-        self.update()
-
     def paintEvent(self, e):
         if not self._raw_text:
             return
@@ -1443,56 +1402,12 @@ class AppleTrackProgressWidget(QWidget):
         p.drawPath(tpath)
 
 
-class AppleVolumeHUD(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedHeight(16)
-        self.vol = 75
-
-    def set_volume(self, v):
-        self.vol = v
-        self.update()
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-
-        fg = QColor(228, 228, 231)
-        path = QPainterPath()
-        path.moveTo(1.0, 5.0)
-        path.lineTo(3.5, 5.0)
-        path.lineTo(6.5, 2.5)
-        path.lineTo(6.5, 13.5)
-        path.lineTo(3.5, 11.0)
-        path.lineTo(1.0, 11.0)
-        path.closeSubpath()
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(fg))
-        p.drawPath(path)
-
-        p.setPen(QPen(fg, 1.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawArc(QRectF(5.0, 4.5, 5.0, 7.0), -60 * 16, 120 * 16)
-        if self.vol > 50:
-            p.drawArc(QRectF(7.0, 3.0, 5.0, 10.0), -60 * 16, 120 * 16)
-
-        font = QFont('Segoe UI Variable Small', 10, QFont.Weight.DemiBold)
-        p.setFont(font)
-        p.setPen(fg)
-        p.drawText(QRectF(16.0, 0, 120, 16), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f'Volume {self.vol}%')
-
-
 class AppleVectorIconWidget(QWidget):
     def __init__(self, icon_type, size=16, color=None, parent=None):
         super().__init__(parent)
         self.icon_type = icon_type
         self.setFixedSize(size, size)
         self.color = color or QColor(255, 255, 255)
-
-    def set_color(self, c):
-        self.color = c
-        self.update()
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -1540,6 +1455,180 @@ class AppleVectorIconWidget(QWidget):
             p.fillRect(QRectF(cx - 2.5, cy - 2.5, 5.0, 1.0), fg)
             p.fillRect(QRectF(cx - 2.5, cy + 0.5, 5.0, 1.0), fg)
             p.fillRect(QRectF(cx - 2.5, cy + 3.5, 3.0, 1.0), fg)
+
+
+class AppleHardwareHudWidget(QWidget):
+    """Smooth temporary pill HUD overlay for Volume, Mute, Brightness, and Power state."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.kind = "volume"
+        self.target_val = 50
+        self.visual_val = 50.0
+        self.muted = False
+        self.setFixedSize(296, 38)
+
+        self._ease_timer = QTimer(self)
+        self._ease_timer.timeout.connect(self._tick_ease)
+
+    def _tick_ease(self):
+        target = 0.0 if self.muted else float(self.target_val)
+        diff = target - self.visual_val
+        if abs(diff) < 0.35:
+            self.visual_val = target
+            self._ease_timer.stop()
+        else:
+            self.visual_val += diff * 0.38
+        self.update()
+
+    def set_hud(self, kind, value, muted=False):
+        prev_kind = self.kind
+        self.kind = kind
+        self.muted = bool(muted)
+        self.target_val = max(0, min(100, int(value)))
+        target = 0.0 if self.muted else float(self.target_val)
+        if prev_kind != self.kind and not self.isVisible():
+            self.visual_val = target
+        elif not self._ease_timer.isActive():
+            self._ease_timer.start(16)
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+        w, h = float(self.width()), float(self.height())
+        cy = h / 2.0
+
+        # Theme colors per hardware event
+        if self.kind == "mute":
+            accent_a = QColor(239, 68, 68)
+            accent_b = QColor(252, 165, 165)
+            badge_bg = QColor(239, 68, 68, 42)
+            icon_col = QColor(248, 113, 113)
+            label_txt = "Muted"
+        elif self.kind == "brightness":
+            accent_a = QColor(245, 158, 11)
+            accent_b = QColor(254, 240, 138)
+            badge_bg = QColor(245, 158, 11, 42)
+            icon_col = QColor(251, 191, 36)
+            label_txt = "Brightness"
+        elif self.kind == "charging":
+            accent_a = QColor(22, 163, 74)
+            accent_b = QColor(134, 239, 172)
+            badge_bg = QColor(34, 197, 94, 42)
+            icon_col = QColor(74, 222, 128)
+            label_txt = "Charging"
+        elif self.kind == "battery":
+            low = self.target_val <= 25
+            accent_a = QColor(217, 119, 6) if low else QColor(59, 130, 246)
+            accent_b = QColor(252, 211, 77) if low else QColor(186, 230, 253)
+            badge_bg = QColor(245, 158, 11, 38) if low else QColor(59, 130, 246, 38)
+            icon_col = QColor(251, 191, 36) if low else QColor(228, 228, 231)
+            label_txt = "On Battery"
+        else:
+            accent_a = QColor(14, 165, 233)
+            accent_b = QColor(186, 230, 253)
+            badge_bg = QColor(56, 189, 248, 42)
+            icon_col = QColor(125, 211, 252)
+            label_txt = "Volume"
+
+        # 1. Left circular icon badge (22x22)
+        badge_rect = QRectF(12.0, cy - 11.0, 22.0, 22.0)
+        p.setPen(QPen(QColor(icon_col.red(), icon_col.green(), icon_col.blue(), 110), 0.9))
+        p.setBrush(QBrush(badge_bg))
+        p.drawEllipse(badge_rect)
+
+        icx, icy = badge_rect.center().x(), badge_rect.center().y()
+        if self.kind in ("volume", "mute"):
+            cone = QPainterPath()
+            cone.moveTo(icx - 5.2, icy - 2.0)
+            cone.lineTo(icx - 3.0, icy - 2.0)
+            cone.lineTo(icx - 0.2, icy - 4.4)
+            cone.lineTo(icx - 0.2, icy + 4.4)
+            cone.lineTo(icx - 3.0, icy + 2.0)
+            cone.lineTo(icx - 5.2, icy + 2.0)
+            cone.closeSubpath()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(icon_col))
+            p.drawPath(cone)
+            if self.kind == "mute":
+                p.setPen(QPen(icon_col, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(QPointF(icx + 1.8, icy - 2.5), QPointF(icx + 5.6, icy + 2.5))
+                p.drawLine(QPointF(icx + 5.6, icy - 2.5), QPointF(icx + 1.8, icy + 2.5))
+            else:
+                p.setPen(QPen(icon_col, 1.25, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                if self.target_val > 0:
+                    p.drawArc(QRectF(icx - 1.2, icy - 3.2, 4.4, 6.4), -60 * 16, 120 * 16)
+                if self.target_val > 50:
+                    p.drawArc(QRectF(icx + 0.5, icy - 4.8, 5.2, 9.6), -60 * 16, 120 * 16)
+        elif self.kind == "brightness":
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(icon_col))
+            p.drawEllipse(QRectF(icx - 2.8, icy - 2.8, 5.6, 5.6))
+            p.setPen(QPen(icon_col, 1.25, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            for i in range(8):
+                ang = i * (math.pi / 4.0)
+                p.drawLine(
+                    QPointF(icx + math.cos(ang) * 4.3, icy + math.sin(ang) * 4.3),
+                    QPointF(icx + math.cos(ang) * 6.0, icy + math.sin(ang) * 6.0),
+                )
+        elif self.kind == "charging":
+            bolt = QPainterPath()
+            bolt.moveTo(icx + 1.2, icy - 5.6)
+            bolt.lineTo(icx - 3.2, icy + 0.6)
+            bolt.lineTo(icx + 0.1, icy + 0.6)
+            bolt.lineTo(icx - 1.2, icy + 5.6)
+            bolt.lineTo(icx + 3.2, icy - 0.6)
+            bolt.lineTo(icx - 0.1, icy - 0.6)
+            bolt.closeSubpath()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(icon_col))
+            p.drawPath(bolt)
+        else:
+            body = QRectF(icx - 5.6, icy - 3.4, 10.0, 6.8)
+            p.setPen(QPen(icon_col, 1.15))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(body, 1.6, 1.6)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(icon_col))
+            p.drawRoundedRect(QRectF(icx + 4.8, icy - 1.5, 1.6, 3.0), 0.7, 0.7)
+            fill_w = max(1.6, 7.6 * (self.target_val / 100.0))
+            p.drawRoundedRect(QRectF(icx - 4.4, icy - 2.2, fill_w, 4.4), 0.8, 0.8)
+
+        # 2. Label
+        p.setFont(QFont("Segoe UI Variable Display", 11, QFont.Weight.DemiBold))
+        p.setPen(QColor(244, 244, 245))
+        p.drawText(QRectF(40.0, 0.0, 72.0, h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label_txt)
+
+        # 3. Smooth Progress Capsule
+        bar_rect = QRectF(116.0, cy - 3.5, 128.0, 7.0)
+        bar_path = QPainterPath()
+        bar_path.addRoundedRect(bar_rect, 3.5, 3.5)
+        p.setPen(QPen(QColor(186, 230, 253, 55), 0.7))
+        p.setBrush(QBrush(QColor(255, 255, 255, 28)))
+        p.drawPath(bar_path)
+
+        ratio = max(0.0, min(1.0, self.visual_val / 100.0))
+        if ratio > 0.01:
+            p.save()
+            p.setClipPath(bar_path)
+            fill_w = max(6.0, bar_rect.width() * ratio)
+            fill_grad = QLinearGradient(bar_rect.left(), 0, bar_rect.left() + fill_w, 0)
+            fill_grad.setColorAt(0.0, accent_a)
+            fill_grad.setColorAt(1.0, accent_b)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(fill_grad))
+            p.drawRoundedRect(QRectF(bar_rect.left(), bar_rect.top(), fill_w, bar_rect.height()), 3.5, 3.5)
+            p.restore()
+
+        # 4. Right Percentage / Mute Text
+        p.setFont(QFont("Segoe UI Variable Small", 10, QFont.Weight.Bold))
+        p.setPen(QColor(252, 165, 165) if self.kind == "mute" else QColor(244, 244, 245))
+        right_txt = "Mute" if self.kind == "mute" else f"{int(round(self.visual_val))}%"
+        p.drawText(QRectF(248.0, 0.0, w - 260.0, h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, right_txt)
 
 
 class AppleVerticalPillSlider(QWidget):
@@ -1907,12 +1996,17 @@ class AppleDynamicNotch(QWidget):
         # State definitions
         self.STATE_COLLAPSED = 0
         self.STATE_EXPANDED = 1
+        self.STATE_HUD = 2
         self.current_state = self.STATE_COLLAPSED
 
         # Apple Dynamic Island Dimensions (Pixel-Perfect Horizontal Centered Pill)
         self.COLLAPSED_W = 224
         self.COLLAPSED_H = 32
         self.COLLAPSED_RADIUS = 16
+
+        self.HUD_W = 296
+        self.HUD_H = 38
+        self.HUD_RADIUS = 19
 
         self.EXPANDED_W = 450
         self.EXPANDED_H = 88
@@ -1925,6 +2019,9 @@ class AppleDynamicNotch(QWidget):
 
         self._current_radius = self.COLLAPSED_RADIUS
         self._current_size = QSize(self.COLLAPSED_W, self.COLLAPSED_H)
+        self._anim_start_w = self.COLLAPSED_W
+        self._anim_end_w = self.COLLAPSED_W
+        self._anim_start_radius = self.COLLAPSED_RADIUS
 
         self.active_island_mode = 0  # 0=Music, 1=Clipboard, 2=Quick Controls, 3=Settings
         self._last_main_mode = 0
@@ -1935,6 +2032,11 @@ class AppleDynamicNotch(QWidget):
         self._programmatic_open_until = 0.0
         self.is_pinned = False
         self.last_ac_status = None
+        self._hud_ready_at = time.time() + 1.2
+        self._last_hud_vol = None
+        self._last_hud_muted = None
+        self._last_hud_bright = None
+        self._last_power_poll_ts = 0.0
         self.has_active_media = False
         self._last_song_title = ""
         self._tl_anchor_pos = 0.0
@@ -1969,6 +2071,11 @@ class AppleDynamicNotch(QWidget):
         self.setup_ui()
         self.apply_centering(self.COLLAPSED_W, self.COLLAPSED_H)
 
+        # Baseline hardware state so startup initialization does not pop a false HUD
+        self._last_hud_vol = self.audio.get_volume()
+        self._last_hud_muted = self.audio.get_mute()
+        self._last_hud_bright = self.display.get_brightness()
+
         # Service Connections
         self.clipboard_svc.item_added.connect(self.on_clipboard_item_added)
         self.audio.volume_changed.connect(self.on_system_volume_changed)
@@ -1988,6 +2095,10 @@ class AppleDynamicNotch(QWidget):
         self.collapse_timer = QTimer(self)
         self.collapse_timer.setSingleShot(True)
         self.collapse_timer.timeout.connect(self.collapse_to_idle)
+
+        self.hud_timer = QTimer(self)
+        self.hud_timer.setSingleShot(True)
+        self.hud_timer.timeout.connect(self._hide_hardware_hud)
 
         self.tick_timer = QTimer(self)
         self.tick_timer.timeout.connect(self.update_system_stats)
@@ -2027,13 +2138,6 @@ class AppleDynamicNotch(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
 
-    def _enable_dwm_blur(self):
-        # Pure GPU translucent Liquid Glass avoids Win32 SetWindowRgn hover/expand flicker
-        self._dwm_blur_applied = True
-
-    def _update_window_region(self, w, h, radius):
-        pass
-
     def trigger_song_change_wave(self):
         self._song_wave_active = True
         self._song_wave_start = time.time()
@@ -2062,28 +2166,43 @@ class AppleDynamicNotch(QWidget):
     def set_notch_size(self, size):
         self._current_size = size
         w = size.width()
-        total_delta = float(self.EXPANDED_W - self.COLLAPSED_W)
-        if total_delta > 0:
-            progress = max(0.0, min(1.0, (w - self.COLLAPSED_W) / total_delta))
-            self._current_radius = self.COLLAPSED_RADIUS + progress * (self.EXPANDED_RADIUS - self.COLLAPSED_RADIUS)
+        denom = float(self._anim_end_w - self._anim_start_w)
+        if abs(denom) > 0.5:
+            frac = max(0.0, min(1.0, (w - self._anim_start_w) / denom))
+            self._current_radius = self._anim_start_radius + frac * (self._target_radius - self._anim_start_radius)
 
-            # Switch inner content views cleanly when pill width fits content cleanly
-            if self.current_state == self.STATE_EXPANDED:
-                if progress > 0.72 and not self.expanded_view.isVisible():
+        # Switch inner content views cleanly when pill width fits content cleanly
+        if self.current_state == self.STATE_EXPANDED:
+            self.hud_view.hide()
+            total_delta = float(self.EXPANDED_W - self.COLLAPSED_W)
+            progress = max(0.0, min(1.0, (w - self.COLLAPSED_W) / total_delta)) if total_delta > 0 else 1.0
+            if progress > 0.72 and not self.expanded_view.isVisible():
+                self.collapsed_view.hide()
+                self.expanded_view.show()
+            elif progress <= 0.28 and not self.collapsed_view.isVisible():
+                self.expanded_view.hide()
+                self.collapsed_view.show()
+            elif 0.28 < progress <= 0.72 and self.collapsed_view.isVisible():
+                self.collapsed_view.hide()
+        elif self.current_state == self.STATE_HUD:
+            self.expanded_view.hide()
+            if w >= self.COLLAPSED_W + 28:
+                if self.collapsed_view.isVisible():
                     self.collapsed_view.hide()
-                    self.expanded_view.show()
-                elif progress <= 0.28 and not self.collapsed_view.isVisible():
-                    self.expanded_view.hide()
-                    self.collapsed_view.show()
-                elif 0.28 < progress <= 0.72:
-                    if self.collapsed_view.isVisible():
-                        self.collapsed_view.hide()
+                if not self.hud_view.isVisible():
+                    self.hud_view.show()
             else:
-                if progress < 0.25 and not self.collapsed_view.isVisible():
-                    self.expanded_view.hide()
-                    self.collapsed_view.show()
-                elif progress <= 0.75 and self.expanded_view.isVisible():
-                    self.expanded_view.hide()
+                if self.hud_view.isVisible():
+                    self.hud_view.hide()
+        else:
+            if w < self.HUD_W - 22 and self.hud_view.isVisible():
+                self.hud_view.hide()
+            if w <= self.COLLAPSED_W + 60 and self.expanded_view.isVisible():
+                self.expanded_view.hide()
+            if w <= self.COLLAPSED_W + 18 and not self.collapsed_view.isVisible():
+                self.expanded_view.hide()
+                self.hud_view.hide()
+                self.collapsed_view.show()
 
         self.update()
 
@@ -2096,7 +2215,13 @@ class AppleDynamicNotch(QWidget):
         self.collapsed_view.setFixedSize(self.COLLAPSED_W, self.COLLAPSED_H)
         self.collapsed_view.move((self.CANVAS_W - self.COLLAPSED_W) // 2, 0)
 
-        # 2. Expanded View (centered inside fixed static canvas)
+        # 2. Temporary Hardware HUD Overlay (centered inside fixed static canvas)
+        self.hud_view = AppleHardwareHudWidget(self)
+        self.hud_view.setFixedSize(self.HUD_W, self.HUD_H)
+        self.hud_view.move((self.CANVAS_W - self.HUD_W) // 2, 0)
+        self.hud_view.hide()
+
+        # 3. Expanded View (centered inside fixed static canvas)
         self.setup_expanded_view()
         self.expanded_view.setParent(self)
         self.expanded_view.setFixedSize(self.EXPANDED_W, self.EXPANDED_H)
@@ -2241,7 +2366,6 @@ class AppleDynamicNotch(QWidget):
                 self.c_vol_slider.blockSignals(True)
                 self.c_vol_slider.setValue(vol)
                 self.c_vol_slider.blockSignals(False)
-            self.m_vol_hud.set_volume(vol)
 
             b_val = self.display.get_brightness()
             if b_val is not None:
@@ -2278,9 +2402,6 @@ class AppleDynamicNotch(QWidget):
         # Bottom Row: Cyan-to-Purple Waveform + Live Glowing Progress Seek Bar & Time
         bottom_row = QHBoxLayout()
         bottom_row.setSpacing(8)
-        self.m_vol_hud = AppleVolumeHUD()
-        self.m_vol_hud.set_volume(self.audio.get_volume())
-        self.m_vol_hud.hide()
 
         self.m_wave_widget = AppleWaveformWidget(gradient_mode=True)
         bottom_row.addWidget(self.m_wave_widget)
@@ -2707,24 +2828,64 @@ class AppleDynamicNotch(QWidget):
         self.s_status_lbl.setText(f"Update failed: {error_msg[:36]}" if error_msg else "Update failed")
 
     def on_volume_changed(self, val):
-        self.m_vol_hud.set_volume(val)
         self.audio.set_volume(val)
 
     def on_brightness_changed(self, val):
         self.display.set_brightness_async(val)
+
+    def show_hardware_hud(self, kind, value, muted=False):
+        """Shows a temporary collapsed-pill HUD overlay for hardware volume, brightness, or power events."""
+        if self.current_state == self.STATE_EXPANDED:
+            return
+        self.hud_view.set_hud(kind, value, muted=muted)
+        self.hud_timer.start(1650)
+        if self.current_state != self.STATE_HUD:
+            self.transition_to(
+                self.HUD_W, self.HUD_H, self.HUD_RADIUS,
+                self.STATE_HUD, 2
+            )
+
+    def _hide_hardware_hud(self):
+        if self.current_state != self.STATE_HUD:
+            return
+        self.transition_to(
+            self.COLLAPSED_W, self.COLLAPSED_H, self.COLLAPSED_RADIUS,
+            self.STATE_COLLAPSED, 0
+        )
 
     def on_system_volume_changed(self, vol, is_muted):
         if not self.c_vol_slider.isSliderDown():
             self.c_vol_slider.blockSignals(True)
             self.c_vol_slider.setValue(vol)
             self.c_vol_slider.blockSignals(False)
-        self.m_vol_hud.set_volume(vol)
+
+        prev_vol = getattr(self, "_last_hud_vol", None)
+        prev_muted = getattr(self, "_last_hud_muted", None)
+        self._last_hud_vol = vol
+        self._last_hud_muted = bool(is_muted)
+        if (
+            time.time() >= getattr(self, "_hud_ready_at", 0.0)
+            and self.current_state != self.STATE_EXPANDED
+            and prev_vol is not None
+            and (vol != prev_vol or bool(is_muted) != prev_muted)
+        ):
+            self.show_hardware_hud("mute" if is_muted else "volume", vol, muted=is_muted)
 
     def on_system_brightness_changed(self, val):
         if not self.c_bright_slider.isSliderDown():
             self.c_bright_slider.blockSignals(True)
             self.c_bright_slider.setValue(val)
             self.c_bright_slider.blockSignals(False)
+
+        prev_bright = getattr(self, "_last_hud_bright", None)
+        self._last_hud_bright = val
+        if (
+            time.time() >= getattr(self, "_hud_ready_at", 0.0)
+            and self.current_state != self.STATE_EXPANDED
+            and prev_bright is not None
+            and val != prev_bright
+        ):
+            self.show_hardware_hud("brightness", val)
 
     def on_network_status_updated(self, wifi_on, ssid, bt_on, bt_device, airplane_on, hotspot_on):
         wifi_sub = ssid if (wifi_on and ssid) else ("On" if wifi_on else "Off")
@@ -2881,16 +3042,37 @@ class AppleDynamicNotch(QWidget):
         # Auto-collapse reliably whenever cursor leaves notch (prevents stuck-open states)
         self._sync_auto_collapse(cursor_pos)
 
+        # Fast AC charger plug/unplug check (~250ms) so power HUD triggers promptly
+        now_ts = time.time()
+        if (now_ts - self._last_power_poll_ts) >= 0.25:
+            self._last_power_poll_ts = now_ts
+            self._sync_power_status(initial=False)
+
         # Refresh animated border lights (converging from left & right to mid)
         self.update()
+
+    def _sync_power_status(self, initial=False):
+        is_plugged, pct = SystemPower.get_status()
+        self.c_battery_widget.set_status(is_plugged, pct)
+        self.exp_battery_widget.set_status(is_plugged, pct)
+
+        prev_ac = self.last_ac_status
+        self.last_ac_status = is_plugged
+        if (
+            not initial
+            and prev_ac is not None
+            and is_plugged != prev_ac
+            and time.time() >= getattr(self, "_hud_ready_at", 0.0)
+            and self.current_state != self.STATE_EXPANDED
+        ):
+            self.show_hardware_hud("charging" if is_plugged else "battery", pct)
 
     def update_system_stats(self, initial=False):
         now = QTime.currentTime().toString("hh:mm")
         self.c_clock_widget.set_time(now)
 
-        is_plugged, pct = SystemPower.get_status()
-        self.c_battery_widget.set_status(is_plugged, pct)
-        self.exp_battery_widget.set_status(is_plugged, pct)
+        self._last_power_poll_ts = time.time()
+        self._sync_power_status(initial=initial)
 
         if self.active_island_mode == 2 and not self.c_vol_slider.isSliderDown():
             vol = self.audio.get_volume()
@@ -2898,7 +3080,6 @@ class AppleDynamicNotch(QWidget):
                 self.c_vol_slider.blockSignals(True)
                 self.c_vol_slider.setValue(vol)
                 self.c_vol_slider.blockSignals(False)
-                self.m_vol_hud.set_volume(vol)
 
         # Frequent automatic network/radio sync while Controls panel is visible (every 2s via warm daemon)
         if self.active_island_mode == 2 and self.current_state == self.STATE_EXPANDED:
@@ -2917,26 +3098,47 @@ class AppleDynamicNotch(QWidget):
         prev_state = self.current_state
         self.current_state = state
         self._target_radius = target_radius
+        self._anim_start_w = self._current_size.width()
+        self._anim_end_w = target_w
+        self._anim_start_radius = self._current_radius
 
         if hasattr(self, "anim") and self.anim.state() == QPropertyAnimation.State.Running:
             self.anim.stop()
 
-        # Pre-widen mask once on expand so hover hit-test covers target bounds without resize flicker
-        if state == self.STATE_EXPANDED:
-            self._set_pill_mask(target_w, max(target_h, self._current_size.height()))
+        # Pre-widen mask once on expand/HUD so hit-test covers target bounds without resize flicker
+        if state in (self.STATE_EXPANDED, self.STATE_HUD):
+            self._set_pill_mask(max(target_w, self._current_size.width()), max(target_h, self._current_size.height()))
 
         if prev_state == self.STATE_EXPANDED and state == self.STATE_EXPANDED:
             self.collapsed_view.hide()
+            self.hud_view.hide()
             self.expanded_view.show()
+        elif state == self.STATE_HUD:
+            self.expanded_view.hide()
+            if prev_state == self.STATE_HUD:
+                self.collapsed_view.hide()
+                self.hud_view.show()
+            else:
+                self.collapsed_view.show()
+                self.hud_view.hide()
         elif state == self.STATE_EXPANDED:
+            self.hud_view.hide()
             self.collapsed_view.show()
             self.expanded_view.hide()
         else:
-            self.expanded_view.show()
-            self.collapsed_view.hide()
+            if prev_state == self.STATE_HUD:
+                self.expanded_view.hide()
+                self.collapsed_view.hide()
+            else:
+                self.hud_view.hide()
+                self.expanded_view.show()
+                self.collapsed_view.hide()
 
         # Silky smooth spring animation over fixed static canvas
-        duration = 230 if state == self.STATE_EXPANDED else 200
+        if state == self.STATE_HUD or prev_state == self.STATE_HUD:
+            duration = 185
+        else:
+            duration = 230 if state == self.STATE_EXPANDED else 200
         easing = QEasingCurve.Type.OutQuart
 
         self.anim = QPropertyAnimation(self, b"notch_size")
@@ -2948,10 +3150,17 @@ class AppleDynamicNotch(QWidget):
         def on_anim_finished():
             if self.current_state == self.STATE_COLLAPSED:
                 self.expanded_view.hide()
+                self.hud_view.hide()
                 self.collapsed_view.show()
                 self._set_pill_mask(self.COLLAPSED_W, self.COLLAPSED_H)
+            elif self.current_state == self.STATE_HUD:
+                self.expanded_view.hide()
+                self.collapsed_view.hide()
+                self.hud_view.show()
+                self._set_pill_mask(self.HUD_W, self.HUD_H)
             else:
                 self.collapsed_view.hide()
+                self.hud_view.hide()
                 self.expanded_view.show()
                 self._set_pill_mask(self._current_size.width(), self._current_size.height())
 
@@ -2965,6 +3174,9 @@ class AppleDynamicNotch(QWidget):
             pw = max(self._current_size.width(), self.EXPANDED_W)
             target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (2, 3) else self.EXPANDED_H
             ph = max(self._current_size.height(), target_h)
+        elif self.current_state == self.STATE_HUD:
+            pw = max(self._current_size.width(), self.HUD_W)
+            ph = max(self._current_size.height(), self.HUD_H)
         else:
             pw = max(self._current_size.width(), self.COLLAPSED_W)
             ph = max(self._current_size.height(), self.COLLAPSED_H)
@@ -3010,6 +3222,10 @@ class AppleDynamicNotch(QWidget):
         self._outside_since = None
         if self.collapse_timer.isActive():
             self.collapse_timer.stop()
+        if hasattr(self, "hud_timer") and self.hud_timer.isActive():
+            self.hud_timer.stop()
+        if hasattr(self, "hud_view"):
+            self.hud_view.hide()
         if not by_hover and not self._is_cursor_inside_notch():
             self._programmatic_open_until = time.time() + 2.0
         else:
@@ -3021,7 +3237,6 @@ class AppleDynamicNotch(QWidget):
                 self.c_vol_slider.blockSignals(True)
                 self.c_vol_slider.setValue(vol)
                 self.c_vol_slider.blockSignals(False)
-            self.m_vol_hud.set_volume(vol)
 
             b_val = self.display.get_brightness()
             if b_val is not None:
@@ -3050,7 +3265,7 @@ class AppleDynamicNotch(QWidget):
         self.pin_btn.set_pinned(self.is_pinned)
 
     def on_hotkey_triggered(self):
-        if self.current_state == self.STATE_COLLAPSED:
+        if self.current_state in (self.STATE_COLLAPSED, self.STATE_HUD):
             self.expand_to_notch(by_hover=False)
             self.activateWindow()
             self.raise_()
@@ -3062,7 +3277,7 @@ class AppleDynamicNotch(QWidget):
         self._outside_since = None
         if self.collapse_timer.isActive():
             self.collapse_timer.stop()
-        if self.current_state == self.STATE_COLLAPSED and not self._is_cursor_inside_notch():
+        if self.current_state in (self.STATE_COLLAPSED, self.STATE_HUD) and not self._is_cursor_inside_notch():
             super().enterEvent(event)
             return
         self._programmatic_open_until = 0.0
@@ -3087,57 +3302,9 @@ class AppleDynamicNotch(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            if self.current_state == self.STATE_COLLAPSED:
+            if self.current_state in (self.STATE_COLLAPSED, self.STATE_HUD):
                 self.expand_to_notch(by_hover=True)
         super().mousePressEvent(event)
-
-    def get_border_light_gradient(self, w):
-        """Builds dynamic converging bottom border light gradient flowing from left->mid and right->mid in pure white."""
-        # Time-based continuous fluid phase (0.0 to 1.0 cycle every 1.8s)
-        phase = (time.time() * 0.55) % 1.0
-
-        # Left beam head moves from 0.0 -> 0.5 (left to mid)
-        # Right beam head moves from 1.0 -> 0.5 (right to mid)
-        p1 = phase * 0.5
-        p2 = 1.0 - p1
-        spread = 0.11
-
-        # Smooth envelope so beams emerge and converge seamlessly without popping
-        if phase < 0.15:
-            env = phase / 0.15
-        elif phase > 0.85:
-            env = (1.0 - phase) / 0.15
-        else:
-            env = 1.0
-
-        # Pure white only
-        base_col = QColor(255, 255, 255, 20)
-        mid_col = QColor(255, 255, 255, int(20 + env * 120))
-        peak_col = QColor(255, 255, 255, int(35 + env * 220))
-
-        stops = [
-            (0.0, base_col),
-            (max(0.0, p1 - spread), base_col),
-            (max(0.0, p1 - spread * 0.45), mid_col),
-            (p1, peak_col),
-            (min(1.0, p1 + spread * 0.45), mid_col),
-            (min(1.0, p1 + spread), base_col),
-            (max(0.0, p2 - spread), base_col),
-            (max(0.0, p2 - spread * 0.45), mid_col),
-            (p2, peak_col),
-            (min(1.0, p2 + spread * 0.45), mid_col),
-            (min(1.0, p2 + spread), base_col),
-            (1.0, base_col)
-        ]
-        stops.sort(key=lambda s: s[0])
-
-        grad = QLinearGradient(0, 0, w, 0)
-        last = -1.0
-        for pos, col in stops:
-            if pos > last + 0.001 and pos <= 1.0:
-                grad.setColorAt(pos, col)
-                last = pos
-        return grad
 
     # --- Apple Pure Black Paint Event with Bottom-Only Pure White Converging Border Lights ---
     def paintEvent(self, event):
@@ -3276,7 +3443,7 @@ class DynamicNotchApp:
 
     def on_tray_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            if self.notch.current_state == self.notch.STATE_COLLAPSED:
+            if self.notch.current_state in (self.notch.STATE_COLLAPSED, self.notch.STATE_HUD):
                 self.notch.expand_to_notch()
             else:
                 self.notch.collapse_to_idle()

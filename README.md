@@ -52,9 +52,9 @@ Anchored to the top-center bezel of your display, **DynamicNotch** delivers a fr
 ### Option 3: Build Standalone Executable
 ```bash
 pip install pyinstaller
-pyinstaller --clean -y DynamicNotch.spec
+pyinstaller --clean -y --distpath . DynamicNotch.spec
 ```
-The compiled executable will be written to `dist\DynamicNotch.exe`.
+The compiled executable will be written to `DynamicNotch.exe`.
 
 ---
 

@@ -191,11 +191,6 @@ class AudioController(QObject):
         send_win32_key(VK_VOLUME_MUTE)
         return False
 
-    def toggle_mute(self):
-        new_state = not self.get_mute()
-        self.set_mute(new_state)
-        return new_state
-
     # Media Playback controls
     def play_pause(self):
         send_win32_key(VK_MEDIA_PLAY_PAUSE)
