@@ -40,6 +40,7 @@ from network_service import NetworkController
 from clipboard_service import ClipboardService
 from hotkey_service import HotkeyService
 import startup_service as startup_service
+from customizer_window import get_theme_qcolors, NotchCustomizerWindow
 from updater_service import (
     APP_VERSION,
     UpdateCheckerWorker,
@@ -2497,6 +2498,7 @@ class AppleControlToggleTile(QWidget):
 # ==========================================
 class AppleDynamicNotch(QWidget):
     restart_requested = pyqtSignal()
+    open_customizer_requested = pyqtSignal()
 
     def __init__(self):
         super().__init__()
@@ -2569,12 +2571,17 @@ class AppleDynamicNotch(QWidget):
         self._song_wave_timer = QTimer(self)
         self._song_wave_timer.timeout.connect(self._tick_song_wave)
 
-        # Adaptive album-art ambient glow state (smoothly transitions across tracks)
+        # Adaptive album-art & user-theme ambient glow state
+        self._album_glow_c1 = QColor(_DEFAULT_GLOW_PRIMARY)
+        self._album_glow_c2 = QColor(_DEFAULT_GLOW_SECONDARY)
         self._glow_c1 = QColor(_DEFAULT_GLOW_PRIMARY)
         self._glow_c2 = QColor(_DEFAULT_GLOW_SECONDARY)
         self._target_glow_c1 = QColor(_DEFAULT_GLOW_PRIMARY)
         self._target_glow_c2 = QColor(_DEFAULT_GLOW_SECONDARY)
         self._glow_lerp_active = False
+
+        # Load persisted user customization settings
+        self._load_pref_flags()
 
         # Services
         self.audio = AudioController()
@@ -2593,6 +2600,8 @@ class AppleDynamicNotch(QWidget):
 
         # Build UI
         self.setup_ui()
+        self._sync_collapsed_modules(animate=False)
+        self._apply_theme_target(immediate=True)
         self.apply_centering(self.COLLAPSED_W, self.COLLAPSED_H)
 
         # Baseline hardware state so startup initialization does not pop a false HUD
@@ -2649,8 +2658,44 @@ class AppleDynamicNotch(QWidget):
     def get_notch_size(self):
         return self._current_size
 
+    def _load_pref_flags(self):
+        self._theme_preset = db.get_setting("theme_preset", "auto")
+        try:
+            self._glow_intensity = max(0, min(150, int(db.get_setting("glow_intensity", "100")))) / 100.0
+        except ValueError:
+            self._glow_intensity = 1.0
+        try:
+            self._monitor_index = max(0, int(db.get_setting("monitor_index", "0")))
+        except ValueError:
+            self._monitor_index = 0
+        try:
+            self._top_offset_px = max(0, min(24, int(db.get_setting("top_offset_px", "0"))))
+        except ValueError:
+            self._top_offset_px = 0
+        self._open_on_hover = db.get_setting("open_on_hover", "1") == "1"
+        self._hud_popups_enabled = db.get_setting("hud_popups_enabled", "1") == "1"
+        try:
+            self._auto_collapse_ms = max(120, min(5000, int(db.get_setting("auto_collapse_ms", "180"))))
+        except ValueError:
+            self._auto_collapse_ms = 180
+        self._pill_vis = {
+            "battery": db.get_setting("pill_show_battery", "1") == "1",
+            "face": db.get_setting("pill_show_face", "1") == "1",
+            "wave": db.get_setting("pill_show_wave", "1") == "1",
+            "clock": db.get_setting("pill_show_clock", "1") == "1",
+            "privacy": db.get_setting("pill_show_privacy", "1") == "1",
+        }
+        if not any(self._pill_vis[k] for k in ("battery", "face", "wave", "clock", "privacy")):
+            self._pill_vis["battery"] = True
+
+    def _target_screen(self):
+        screens = QApplication.screens()
+        if screens and 0 <= getattr(self, "_monitor_index", 0) < len(screens):
+            return screens[self._monitor_index]
+        return QApplication.primaryScreen()
+
     def _cache_screen_geometry(self):
-        screen = QApplication.primaryScreen()
+        screen = self._target_screen()
         if screen:
             geo = screen.geometry()
             self._screen_x = geo.x()
@@ -2678,11 +2723,10 @@ class AppleDynamicNotch(QWidget):
         self.update()
 
     def apply_centering(self, w=None, h=None):
-        """Centers the fixed static transparent canvas once at top-center of primary display."""
-        if not hasattr(self, "_screen_w"):
-            self._cache_screen_geometry()
+        """Centers the fixed static transparent canvas at top-center of selected display."""
+        self._cache_screen_geometry()
         x = self._screen_x + (self._screen_w - self.CANVAS_W) // 2
-        y = self._screen_y
+        y = self._screen_y + getattr(self, "_top_offset_px", 0)
         self.setGeometry(x, y, self.CANVAS_W, self.CANVAS_H)
 
     def _set_pill_mask(self, pill_w, pill_h):
@@ -2690,9 +2734,28 @@ class AppleDynamicNotch(QWidget):
         self.setMask(QRegion(mx, 0, int(pill_w) + 8, int(pill_h) + 6, QRegion.RegionType.Rectangle))
 
     def _collapsed_target_size(self):
-        n_dots = int(bool(self._cam_apps)) + int(bool(self._mic_apps))
+        vis = getattr(self, "_pill_vis", {"battery": True, "face": True, "wave": True, "clock": True, "privacy": True})
+        show_priv = vis.get("privacy", True)
+        n_dots = (int(bool(self._cam_apps)) + int(bool(self._mic_apps))) if show_priv else 0
         extra_w = 18 if n_dots == 1 else (28 if n_dots >= 2 else 0)
-        return self.COLLAPSED_W + extra_w, self.COLLAPSED_H
+
+        if all(vis.get(k, True) for k in ("battery", "face", "wave", "clock")):
+            return self.COLLAPSED_W + extra_w, self.COLLAPSED_H
+
+        widths = [w for flag, w in (
+            (vis.get("battery", True), 68),
+            (vis.get("face", True), 24),
+            (vis.get("wave", True), 36),
+            (vis.get("clock", True), 36),
+        ) if flag]
+        if not widths:
+            base_w = 68 if extra_w else 72
+        else:
+            n = len(widths)
+            n_div = max(0, n - 1)
+            n_gaps = max(0, n + n_div - 1)
+            base_w = max(72, 22 + sum(widths) + n_div + n_gaps * 6)
+        return base_w + extra_w, self.COLLAPSED_H
 
     def set_notch_size(self, size):
         self._current_size = size
@@ -2780,19 +2843,22 @@ class AppleDynamicNotch(QWidget):
         self.c_battery_widget = AppleBatteryWidget(show_bolt=True)
         layout.addWidget(self.c_battery_widget)
 
-        layout.addWidget(ApplePillDivider(13))
+        self._c_div_1 = ApplePillDivider(13)
+        layout.addWidget(self._c_div_1)
 
         # Center: Ringed Animated Living Face Companion
         self.c_face_widget = AppleFaceCompanionWidget(size=24, show_ring=True)
         layout.addWidget(self.c_face_widget)
 
-        layout.addWidget(ApplePillDivider(13))
+        self._c_div_2 = ApplePillDivider(13)
+        layout.addWidget(self._c_div_2)
 
         # Right-Center: Cyan-to-Purple Dual-Burst Sound Wave
         self.c_wave_widget = AppleWaveformWidget(gradient_mode=True)
         layout.addWidget(self.c_wave_widget)
 
-        layout.addWidget(ApplePillDivider(13))
+        self._c_div_3 = ApplePillDivider(13)
+        layout.addWidget(self._c_div_3)
 
         # Far Right: Crisp White Vector Clock + Dynamic Privacy LED Indicator
         self.c_clock_widget = AppleClockWidget()
@@ -2801,6 +2867,70 @@ class AppleDynamicNotch(QWidget):
 
         self.c_privacy_widget = ApplePrivacyLedWidget()
         layout.addWidget(self.c_privacy_widget)
+
+    def _sync_collapsed_modules(self, animate=True):
+        vis = getattr(self, "_pill_vis", {})
+        b_vis = vis.get("battery", True)
+        f_vis = vis.get("face", True)
+        w_vis = vis.get("wave", True)
+        c_vis = vis.get("clock", True)
+        p_vis = vis.get("privacy", True)
+
+        self.c_battery_widget.setVisible(b_vis)
+        self.c_face_widget.setVisible(f_vis)
+        self.c_wave_widget.setVisible(w_vis)
+        self.c_clock_widget.setVisible(c_vis)
+
+        self._c_div_1.setVisible(b_vis and (f_vis or w_vis or c_vis))
+        self._c_div_2.setVisible(f_vis and (w_vis or c_vis))
+        self._c_div_3.setVisible(w_vis and c_vis)
+
+        self.c_privacy_widget.set_status(
+            self._mic_apps if p_vis else [],
+            self._cam_apps if p_vis else [],
+        )
+        cw, ch = self._collapsed_target_size()
+        self.collapsed_view.setFixedSize(cw, ch)
+        self.collapsed_view.move((self.CANVAS_W - cw) // 2, 0)
+        if self.current_state == self.STATE_COLLAPSED:
+            if animate and (cw, ch) != (self._current_size.width(), self._current_size.height()):
+                self.transition_to(cw, ch, self.COLLAPSED_RADIUS, self.STATE_COLLAPSED, 0)
+            else:
+                self._current_size = QSize(cw, ch)
+                self._set_pill_mask(cw, ch)
+                self.update()
+
+    def _apply_theme_target(self, immediate=False):
+        c1, c2 = get_theme_qcolors(
+            getattr(self, "_theme_preset", "auto"),
+            getattr(self, "_album_glow_c1", _DEFAULT_GLOW_PRIMARY),
+            getattr(self, "_album_glow_c2", _DEFAULT_GLOW_SECONDARY),
+        )
+        self._target_glow_c1 = QColor(c1)
+        self._target_glow_c2 = QColor(c2)
+        if immediate:
+            self._glow_c1 = QColor(c1)
+            self._glow_c2 = QColor(c2)
+            self._glow_lerp_active = False
+            self._apply_ambient_glow_colors(self._glow_c1, self._glow_c2)
+        else:
+            self._glow_lerp_active = True
+
+    def apply_user_preferences(self):
+        """Reloads persisted customization settings and applies them live without restarting."""
+        self._load_pref_flags()
+        self.apply_centering(self.COLLAPSED_W, self.COLLAPSED_H)
+        self._sync_collapsed_modules(animate=True)
+        self._apply_theme_target(immediate=False)
+        if hasattr(self, "s_startup_btn"):
+            self._refresh_settings_labels()
+        self.update()
+
+    def update_hotkey(self, hotkey_str):
+        ok = self.hotkey_svc.register_hotkey(hotkey_str)
+        if ok:
+            db.set_setting("hotkey", self.hotkey_svc.current_hotkey)
+        return ok
 
     # ==========================================
     # 2. EXPANDED VIEW (Sleek Apple Dynamic Island)
@@ -3525,7 +3655,7 @@ class AppleDynamicNotch(QWidget):
 
         layout.addWidget(upd_card)
 
-        # Row 2: Quick Settings Pills (Auto-Update, Launch on Startup, Clear Clips)
+        # Row 2: Customizer Studio + Quick Settings Pills
         prefs_row = QHBoxLayout()
         prefs_row.setSpacing(6)
 
@@ -3533,11 +3663,26 @@ class AppleDynamicNotch(QWidget):
             QPushButton {
                 background: rgba(24, 38, 66, 200); color: #E2E8F0;
                 border: 1px solid rgba(56, 189, 248, 95); border-radius: 14px;
-                font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10.5px; font-weight: 700;
-                padding: 0 10px;
+                font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10px; font-weight: 700;
+                padding: 0 8px;
             }
             QPushButton:hover { background: rgba(38, 64, 110, 225); color: #FFFFFF; border: 1px solid rgba(186, 230, 253, 185); }
         """
+
+        self.s_customize_btn = QPushButton("Customize App")
+        self.s_customize_btn.setFixedHeight(34)
+        self.s_customize_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.s_customize_btn.setStyleSheet("""
+            QPushButton {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563EB, stop:1 #06B6D4);
+                color: #FFFFFF; border: 1px solid #BAE6FD; border-radius: 14px;
+                font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; font-size: 10.5px; font-weight: 700;
+                padding: 0 10px;
+            }
+            QPushButton:hover { border: 1.5px solid #FFFFFF; }
+        """)
+        self.s_customize_btn.clicked.connect(self.open_customizer_requested.emit)
+        prefs_row.addWidget(self.s_customize_btn, stretch=1)
 
         self.s_auto_upd_btn = QPushButton()
         self.s_auto_upd_btn.setFixedHeight(34)
@@ -3838,7 +3983,7 @@ class AppleDynamicNotch(QWidget):
 
     def _refresh_settings_labels(self):
         auto_on = db.get_setting("auto_update_check", "1") == "1"
-        self.s_auto_upd_btn.setText(f"Auto-Update: {'On' if auto_on else 'Off'}")
+        self.s_auto_upd_btn.setText(f"Auto: {'On' if auto_on else 'Off'}")
         self._style_settings_pill(self.s_auto_upd_btn, auto_on)
 
         startup_on = startup_service.is_startup_enabled()
@@ -3944,7 +4089,7 @@ class AppleDynamicNotch(QWidget):
 
     def show_hardware_hud(self, kind, value, muted=False):
         """Shows a temporary collapsed-pill HUD overlay for hardware volume, brightness, or power events."""
-        if self.current_state == self.STATE_EXPANDED:
+        if not getattr(self, "_hud_popups_enabled", True) or self.current_state == self.STATE_EXPANDED:
             return
         self.hud_view.set_hud(kind, value, muted=muted)
         self.hud_timer.start(1650)
@@ -4143,9 +4288,9 @@ class AppleDynamicNotch(QWidget):
             self.m_album_art.set_album_art(None, fallback_coral=False)
 
     def _on_album_palette_changed(self, c1, c2):
-        self._target_glow_c1 = QColor(c1)
-        self._target_glow_c2 = QColor(c2)
-        self._glow_lerp_active = True
+        self._album_glow_c1 = QColor(c1)
+        self._album_glow_c2 = QColor(c2)
+        self._apply_theme_target(immediate=False)
 
     def _apply_ambient_glow_colors(self, c1, c2):
         if hasattr(self, "c_wave_widget"):
@@ -4238,7 +4383,11 @@ class AppleDynamicNotch(QWidget):
             mic_apps, cam_apps = PrivacyMonitor.get_active_status()
         self._mic_apps = list(mic_apps or [])
         self._cam_apps = list(cam_apps or [])
-        changed, n_priv = self.c_privacy_widget.set_status(self._mic_apps, self._cam_apps)
+        show_priv = getattr(self, "_pill_vis", {}).get("privacy", True)
+        changed, n_priv = self.c_privacy_widget.set_status(
+            self._mic_apps if show_priv else [],
+            self._cam_apps if show_priv else [],
+        )
         self.exp_privacy_widget.set_status(self._mic_apps, self._cam_apps)
         for fw in (getattr(self, "c_face_widget", None), getattr(self, "exp_face_widget", None)):
             if fw is not None:
@@ -4435,7 +4584,7 @@ class AppleDynamicNotch(QWidget):
 
         if self._outside_since is None:
             self._outside_since = now
-        elif (now - self._outside_since) >= 0.18:
+        elif (now - self._outside_since) >= (getattr(self, "_auto_collapse_ms", 180) / 1000.0):
             self._outside_since = None
             if self.collapse_timer.isActive():
                 self.collapse_timer.stop()
@@ -4513,7 +4662,7 @@ class AppleDynamicNotch(QWidget):
             self.c_face_widget.trigger_hover()
         if hasattr(self, "exp_face_widget"):
             self.exp_face_widget.trigger_hover()
-        if self.current_state != self.STATE_EXPANDED:
+        if self.current_state != self.STATE_EXPANDED and getattr(self, "_open_on_hover", True):
             self.expand_to_notch(by_hover=True)
         super().enterEvent(event)
 
@@ -4524,8 +4673,7 @@ class AppleDynamicNotch(QWidget):
 
         if not self.is_pinned and self.current_state == self.STATE_EXPANDED:
             self._programmatic_open_until = 0.0
-            # Snappy 180ms buffer: quick response without accidental jitter
-            self.collapse_timer.start(180)
+            self.collapse_timer.start(max(120, int(getattr(self, "_auto_collapse_ms", 180))))
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
@@ -4568,13 +4716,16 @@ class AppleDynamicNotch(QWidget):
         sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
         painter.fillRect(QRectF(px, 0, pw, sheen_h), sheen)
 
-        # Soft adaptive album-art radial glow bloom inside the liquid glass
+        # Soft adaptive album-art / preset radial glow bloom inside the liquid glass
         g1 = self._glow_c1
         g2 = self._glow_c2
+        glow_scale = getattr(self, "_glow_intensity", 1.0)
         has_music = getattr(self, "has_active_media", False)
-        if has_music:
+        custom_theme = getattr(self, "_theme_preset", "auto") != "auto"
+        if (has_music or custom_theme) and glow_scale > 0.01:
             bloom_r = max(90.0, pw * 0.56)
-            bloom_alpha = 68 if (self.current_state == self.STATE_EXPANDED and self.active_island_mode == 0) else 36
+            base_alpha = 68 if (self.current_state == self.STATE_EXPANDED and self.active_island_mode == 0) else (38 if has_music else 28)
+            bloom_alpha = min(210, int(base_alpha * glow_scale))
             bloom = QRadialGradient(QPointF(px + 34.0, ph * 0.58), bloom_r)
             bloom.setColorAt(0.0, QColor(g1.red(), g1.green(), g1.blue(), bloom_alpha))
             bloom.setColorAt(0.55, QColor(g2.red(), g2.green(), g2.blue(), int(bloom_alpha * 0.35)))
@@ -4605,17 +4756,22 @@ class AppleDynamicNotch(QWidget):
 
         painter.restore()
 
-        # Bright luminous adaptive/sapphire full-pill perimeter halo
-        halo_outer = _lerp_qcolor(QColor(56, 189, 248), g1, 0.72) if has_music else QColor(56, 189, 248)
-        halo_mid = _lerp_qcolor(QColor(125, 211, 252), g1, 0.52) if has_music else QColor(125, 211, 252)
+        # Bright luminous adaptive/theme full-pill perimeter halo
+        use_glow_tint = has_music or custom_theme
+        halo_outer = _lerp_qcolor(QColor(56, 189, 248), g1, 0.72) if use_glow_tint else QColor(56, 189, 248)
+        halo_mid = _lerp_qcolor(QColor(125, 211, 252), g1, 0.52) if use_glow_tint else QColor(125, 211, 252)
+        outer_alpha = min(230, int(125 * glow_scale))
+        mid_alpha = min(255, int(220 * max(0.35, glow_scale)))
+        inner_alpha = min(255, int(255 * max(0.45, min(1.0, glow_scale + 0.25))))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(halo_outer.red(), halo_outer.green(), halo_outer.blue(), 125), 3.4))
+        if outer_alpha > 2:
+            painter.setPen(QPen(QColor(halo_outer.red(), halo_outer.green(), halo_outer.blue(), outer_alpha), 3.4))
+            painter.drawRoundedRect(rect, radius, radius)
+
+        painter.setPen(QPen(QColor(halo_mid.red(), halo_mid.green(), halo_mid.blue(), mid_alpha), 2.0))
         painter.drawRoundedRect(rect, radius, radius)
 
-        painter.setPen(QPen(QColor(halo_mid.red(), halo_mid.green(), halo_mid.blue(), 220), 2.0))
-        painter.drawRoundedRect(rect, radius, radius)
-
-        painter.setPen(QPen(QColor(255, 255, 255, 255), 1.15))
+        painter.setPen(QPen(QColor(255, 255, 255, inner_alpha), 1.15))
         painter.drawRoundedRect(rect, radius, radius)
 
         if self.current_state == self.STATE_COLLAPSED:
@@ -4640,11 +4796,20 @@ class DynamicNotchApp:
         self.app_icon = QIcon(icon_path) if os.path.exists(icon_path) else QIcon()
         self.app.setWindowIcon(self.app_icon)
 
+        self.customizer_win = None
         self.notch = AppleDynamicNotch()
         self.notch.restart_requested.connect(self.quit_app)
+        self.notch.open_customizer_requested.connect(self.open_customizer)
         self.notch.show()
 
         self.setup_tray()
+        if "--customizer" in sys.argv[1:]:
+            QTimer.singleShot(250, self.open_customizer)
+
+    def open_customizer(self):
+        if self.customizer_win is None:
+            self.customizer_win = NotchCustomizerWindow(self.notch, app_icon=self.app_icon)
+        self.customizer_win.show_centered()
 
     def setup_tray(self):
         self.tray = QSystemTrayIcon(self.app_icon, self.app)
@@ -4655,6 +4820,12 @@ class DynamicNotchApp:
         open_action = QAction("Open Notch", self.app)
         open_action.triggered.connect(self.notch.expand_to_notch)
         menu.addAction(open_action)
+
+        customize_action = QAction("Customize Notch...", self.app)
+        customize_action.triggered.connect(self.open_customizer)
+        menu.addAction(customize_action)
+
+        menu.addSeparator()
 
         music_action = QAction("Music Mode", self.app)
         music_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(0)))
@@ -4698,6 +4869,11 @@ class DynamicNotchApp:
                 self.notch.collapse_to_idle()
 
     def quit_app(self):
+        if getattr(self, "customizer_win", None) is not None:
+            try:
+                self.customizer_win.close()
+            except Exception:
+                pass
         self.notch.hotkey_svc.cleanup()
         if hasattr(self.notch, "audio") and hasattr(self.notch.audio, "cleanup"):
             self.notch.audio.cleanup()

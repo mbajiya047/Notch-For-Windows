@@ -32,6 +32,18 @@ DEFAULT_SETTINGS = {
     "clipboard_paused": "0",
     "max_clipboard_items": "50",
     "auto_delete_days": "never",
+    "theme_preset": "auto",
+    "glow_intensity": "100",
+    "monitor_index": "0",
+    "top_offset_px": "0",
+    "pill_show_battery": "1",
+    "pill_show_face": "1",
+    "pill_show_wave": "1",
+    "pill_show_clock": "1",
+    "pill_show_privacy": "1",
+    "open_on_hover": "1",
+    "hud_popups_enabled": "1",
+    "auto_collapse_ms": "180",
 }
 
 def get_connection():
@@ -84,6 +96,18 @@ def set_setting(key, value):
     conn = get_connection()
     c = conn.cursor()
     c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(value)))
+    conn.commit()
+    conn.close()
+
+
+def reset_user_settings(preserve_keys=None):
+    """Restores all known settings in DEFAULT_SETTINGS while optionally keeping specific keys."""
+    keep = set(preserve_keys or ())
+    conn = get_connection()
+    c = conn.cursor()
+    for k, v in DEFAULT_SETTINGS.items():
+        if k not in keep:
+            c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, str(v)))
     conn.commit()
     conn.close()
 

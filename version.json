@@ -1,7 +1,7 @@
 {
-  "version": "1.2.3",
+  "version": "1.2.4",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "ba5973c1d267822328360d86232f07513f1f81430735f28231ed6a7d614e7908",
-  "notes": "Bluetooth Headphone Battery % badges & live synced .lrc Lyrics Peek in Music island"
+  "sha256": "662237b75d0eb544708d23809a0bc7f8e8268bff0278ab4ee3757fccb9d5ea94",
+  "notes": "DynamicNotch Customizer Studio: themes, pill widgets, monitor picker, hotkey recorder & clipboard rules"
 }
