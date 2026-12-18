@@ -1132,7 +1132,8 @@ class AppleChipButton(QPushButton):
         fg = QColor(255, 255, 255) if self.is_active else (QColor(244, 244, 245) if self.hovered else QColor(212, 212, 216))
 
         p.save()
-        ix, iy = 8.0, h / 2.0
+        ix = ((w - 9.0) / 2.0) if not self.label_text else 8.0
+        iy = h / 2.0
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(fg))
 
@@ -1166,16 +1167,23 @@ class AppleChipButton(QPushButton):
             p.fillRect(QRectF(0.6, 2.2, 2.8, 1.8), fg)
             p.fillRect(QRectF(4.6, 5.5, 2.8, 1.8), fg)
 
+        elif self.icon_type == 'audio':
+            p.translate(ix, iy - 4.5)
+            p.fillRect(QRectF(0.0, 4.0, 1.8, 5.0), fg)
+            p.fillRect(QRectF(3.5, 0.8, 1.8, 8.2), fg)
+            p.fillRect(QRectF(7.0, 2.4, 1.8, 6.6), fg)
+
         p.restore()
 
-        font = QFont('Segoe UI Variable Display', 10, QFont.Weight.Bold if self.is_active else QFont.Weight.DemiBold)
-        fm = QFontMetricsF(font)
-        baseline_y = (h + fm.ascent() - fm.descent()) / 2.0
-        path = QPainterPath()
-        path.addText(QPointF(21.0, baseline_y), font, self.label_text)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(fg))
-        p.drawPath(path)
+        if self.label_text:
+            font = QFont('Segoe UI Variable Display', 10, QFont.Weight.Bold if self.is_active else QFont.Weight.DemiBold)
+            fm = QFontMetricsF(font)
+            baseline_y = (h + fm.ascent() - fm.descent()) / 2.0
+            path = QPainterPath()
+            path.addText(QPointF(21.0, baseline_y), font, self.label_text)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(fg))
+            p.drawPath(path)
 
 
 class AppleVectorLabel(QWidget):
@@ -2158,6 +2166,134 @@ class AppleVerticalPillSlider(QWidget):
             p.drawArc(QRectF(cx + 1.6, cy - 5.6, 6.2, 11.2), -45 * 16, 90 * 16)
 
 
+class AppleHorizontalPillSlider(QWidget):
+    """Sleek horizontal capsule slider for per-app audio levels."""
+    valueChanged = pyqtSignal(int)
+
+    def __init__(self, initial=100, muted=False, accent=QColor(56, 189, 248), parent=None):
+        super().__init__(parent)
+        self._value = max(0, min(100, int(initial)))
+        self._muted = bool(muted)
+        self._accent = QColor(accent)
+        self._slider_down = False
+        self.setFixedHeight(16)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+
+    def set_muted(self, muted):
+        self._muted = bool(muted)
+        self.update()
+
+    def _val_from_x(self, x):
+        w = max(1.0, float(self.width()) - 8.0)
+        return max(0, min(100, int(round(((float(x) - 4.0) / w) * 100.0))))
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._slider_down = True
+            self._value = self._val_from_x(e.position().x())
+            self._muted = False
+            self.update()
+            self.valueChanged.emit(self._value)
+            e.accept()
+
+    def mouseMoveEvent(self, e):
+        if self._slider_down:
+            val = self._val_from_x(e.position().x())
+            if val != self._value or self._muted:
+                self._value = val
+                self._muted = False
+                self.update()
+                self.valueChanged.emit(self._value)
+            e.accept()
+
+    def mouseReleaseEvent(self, e):
+        if self._slider_down:
+            self._slider_down = False
+            e.accept()
+
+    def wheelEvent(self, e):
+        delta = 5 if e.angleDelta().y() > 0 else -5
+        self._value = max(0, min(100, self._value + delta))
+        if self._value > 0:
+            self._muted = False
+        self.update()
+        self.valueChanged.emit(self._value)
+        e.accept()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = float(self.width()), float(self.height())
+        cy = h / 2.0
+        track = QRectF(3.0, cy - 3.5, max(8.0, w - 6.0), 7.0)
+        clip = QPainterPath()
+        clip.addRoundedRect(track, 3.5, 3.5)
+
+        p.setPen(QPen(QColor(186, 230, 253, 55), 0.7))
+        p.setBrush(QBrush(QColor(255, 255, 255, 26)))
+        p.drawPath(clip)
+
+        ratio = 0.0 if self._muted else max(0.0, min(1.0, self._value / 100.0))
+        if ratio > 0.01:
+            p.save()
+            p.setClipPath(clip)
+            fw = max(6.0, track.width() * ratio)
+            grad = QLinearGradient(track.left(), 0, track.left() + fw, 0)
+            grad.setColorAt(0.0, self._accent.darker(115))
+            grad.setColorAt(1.0, _lerp_qcolor(self._accent, QColor(255, 255, 255), 0.55))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(QRectF(track.left(), track.top(), fw, track.height()), 3.5, 3.5)
+            p.restore()
+
+        kx = track.left() + track.width() * ratio
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(248, 113, 113, 210) if self._muted else QColor(255, 255, 255, 245))
+        p.drawEllipse(QPointF(kx, cy), 4.2 if self._slider_down else 3.6, 4.2 if self._slider_down else 3.6)
+
+
+class AppleMiniMuteButton(QPushButton):
+    """Crisp vector speaker / muted toggle button for per-app audio rows."""
+
+    def __init__(self, muted=False, parent=None):
+        super().__init__(parent)
+        self.muted = bool(muted)
+        self.setFixedSize(20, 18)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setToolTip("Unmute app" if self.muted else "Mute app")
+
+    def set_muted(self, muted):
+        self.muted = bool(muted)
+        self.setToolTip("Unmute app" if self.muted else "Mute app")
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+        col = QColor(248, 113, 113) if self.muted else QColor(226, 232, 240)
+        cone = QPainterPath()
+        cone.moveTo(cx - 5.0, cy - 1.8)
+        cone.lineTo(cx - 3.0, cy - 1.8)
+        cone.lineTo(cx - 0.5, cy - 4.0)
+        cone.lineTo(cx - 0.5, cy + 4.0)
+        cone.lineTo(cx - 3.0, cy + 1.8)
+        cone.lineTo(cx - 5.0, cy + 1.8)
+        cone.closeSubpath()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(col))
+        p.drawPath(cone)
+        if self.muted:
+            p.setPen(QPen(col, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(cx + 1.5, cy - 2.3), QPointF(cx + 5.0, cy + 2.3))
+            p.drawLine(QPointF(cx + 5.0, cy - 2.3), QPointF(cx + 1.5, cy + 2.3))
+        else:
+            p.setPen(QPen(col, 1.15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawArc(QRectF(cx - 1.0, cy - 3.0, 4.0, 6.0), -55 * 16, 110 * 16)
+            p.drawArc(QRectF(cx + 0.6, cy - 4.4, 4.8, 8.8), -55 * 16, 110 * 16)
+
+
 class AppleControlToggleTile(QWidget):
     """
     Control-Center split-action pill tile for Wi-Fi, Bluetooth, Airplane Mode, and Hotspot.
@@ -2453,6 +2589,7 @@ class AppleDynamicNotch(QWidget):
         # Service Connections
         self.clipboard_svc.item_added.connect(self.on_clipboard_item_added)
         self.audio.volume_changed.connect(self.on_system_volume_changed)
+        self.audio.audio_hub_updated.connect(self.on_audio_hub_updated)
         self.display.brightness_changed.connect(self.on_system_brightness_changed)
         self.network.status_updated.connect(self.on_network_status_updated)
         self.network.refresh_async()
@@ -2656,21 +2793,23 @@ class AppleDynamicNotch(QWidget):
     def setup_expanded_view(self):
         self.expanded_view = QWidget()
         exp_layout = QVBoxLayout(self.expanded_view)
-        exp_layout.setContentsMargins(10, 4, 10, 6)
+        exp_layout.setContentsMargins(8, 4, 8, 6)
         exp_layout.setSpacing(4)
 
         # Top Mini Toolbar: Apple-style mode chips & controls
         top_bar = QHBoxLayout()
-        top_bar.setSpacing(3)
+        top_bar.setSpacing(2)
 
         self.mode_chips = []
-        chips_meta = [("music", "Music", 74, 0), ("clips", "Clips", 66, 1), ("controls", "Controls", 84, 2)]
+        chips_meta = [("music", "Music", 70, 0), ("clips", "Clips", 62, 1), ("controls", "Controls", 82, 2), ("audio", "", 26, 4)]
         for icon_type, label, width_px, idx in chips_meta:
             btn = AppleChipButton(icon_type, label)
             btn.setFixedWidth(width_px)
+            if icon_type == "audio":
+                btn.setToolTip("Audio Outputs & Per-App Volume Mixer")
             btn.clicked.connect(lambda checked, i=idx: self.switch_island_mode(i))
             top_bar.addWidget(btn)
-            self.mode_chips.append(btn)
+            self.mode_chips.append((idx, btn))
 
         top_bar.addStretch()
 
@@ -2718,6 +2857,7 @@ class AppleDynamicNotch(QWidget):
         self.setup_clipboard_island()
         self.setup_controls_island()
         self.setup_settings_island()
+        self.setup_audio_island()
 
         self.switch_island_mode(0)
 
@@ -2732,12 +2872,12 @@ class AppleDynamicNotch(QWidget):
             self._last_main_mode = mode_idx
         self.active_island_mode = mode_idx
         self.island_stack.setCurrentIndex(mode_idx)
-        for idx, chip in enumerate(self.mode_chips):
-            chip.set_active(idx == mode_idx)
+        for chip_idx, chip in self.mode_chips:
+            chip.set_active(chip_idx == mode_idx)
         if hasattr(self, "settings_btn"):
             self.settings_btn.set_active(mode_idx == 3)
 
-        is_tall = mode_idx in (1, 2, 3)
+        is_tall = mode_idx in (1, 2, 3, 4)
         target_h = self.EXPANDED_CONTROLS_H if is_tall else self.EXPANDED_H
         self.island_stack.setFixedHeight(108 if is_tall else 50)
         self.expanded_view.setFixedSize(self.EXPANDED_W, target_h)
@@ -2749,6 +2889,8 @@ class AppleDynamicNotch(QWidget):
 
         if mode_idx == 1 and hasattr(self, "clip_list_layout"):
             self.update_clipboard_island_view()
+        elif mode_idx == 4 and hasattr(self, "audio_apps_layout"):
+            self.audio.refresh_audio_hub_async()
         elif mode_idx == 2:
             vol = self.audio.get_volume()
             if not self.c_vol_slider.isSliderDown():
@@ -3293,6 +3435,233 @@ class AppleDynamicNotch(QWidget):
         layout.addLayout(prefs_row)
         self.island_stack.addWidget(page)
         self._refresh_settings_labels()
+
+    # ==========================================
+    # ISLAND MODE 4: AUDIO OUTPUTS & PER-APP MIXER
+    # ==========================================
+    @staticmethod
+    def _short_output_label(friendly_name):
+        name = (friendly_name or "Output").replace("(R)", "").replace("  ", " ").strip()
+        if "(" in name:
+            prefix, rest = name.split("(", 1)
+            prefix = prefix.strip()
+            inner = rest.rstrip(")").strip()
+            if len(inner) > 2 and inner[0].isdigit() and inner[1:3] == "- ":
+                inner = inner[3:].strip()
+            elif len(inner) > 3 and inner[:2].isdigit() and inner[2:4] == "- ":
+                inner = inner[4:].strip()
+            if prefix.lower().startswith(("head", "ear")) and inner:
+                name = inner
+            elif inner:
+                name = f"{prefix} ({inner})"
+        if len(name) > 22:
+            name = name[:20].rstrip() + ".."
+        return name
+
+    def setup_audio_island(self):
+        self._app_vol_sliders = []
+        page = QWidget()
+        root = QVBoxLayout(page)
+        root.setContentsMargins(2, 2, 2, 2)
+        root.setSpacing(4)
+
+        # Top Strip: Default Playback Output Device Switcher
+        out_bar = QHBoxLayout()
+        out_bar.setSpacing(4)
+
+        out_badge = QLabel("Output")
+        out_badge.setFixedSize(44, 21)
+        out_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        out_badge.setStyleSheet("""
+            background: rgba(14, 165, 233, 55); color: #BAE6FD;
+            border: 1px solid rgba(56, 189, 248, 95); border-radius: 10px;
+            font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 9.5px; font-weight: 700;
+        """)
+        out_bar.addWidget(out_badge)
+
+        self.audio_dev_scroll = QScrollArea()
+        self.audio_dev_scroll.setWidgetResizable(True)
+        self.audio_dev_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.audio_dev_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.audio_dev_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.audio_dev_scroll.setFixedHeight(23)
+        self.audio_dev_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; } QScrollArea > QWidget > QWidget { background: transparent; }")
+
+        self.audio_dev_host = QWidget()
+        self.audio_dev_layout = QHBoxLayout(self.audio_dev_host)
+        self.audio_dev_layout.setContentsMargins(0, 0, 0, 0)
+        self.audio_dev_layout.setSpacing(4)
+        self.audio_dev_scroll.setWidget(self.audio_dev_host)
+        out_bar.addWidget(self.audio_dev_scroll, stretch=1)
+
+        ref_btn = QPushButton("↻")
+        ref_btn.setFixedSize(22, 21)
+        ref_btn.setToolTip("Refresh audio devices & app mixer")
+        ref_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        ref_btn.setStyleSheet("""
+            QPushButton {
+                background: rgba(24, 38, 66, 185); color: #CBD5E1;
+                border: 1px solid rgba(56, 189, 248, 75); border-radius: 10px; font-size: 11px; font-weight: 700;
+            }
+            QPushButton:hover { background: rgba(38, 64, 110, 220); color: #FFFFFF; border-color: #7DD3FC; }
+        """)
+        ref_btn.clicked.connect(self.audio.refresh_audio_hub_async)
+        out_bar.addWidget(ref_btn)
+        root.addLayout(out_bar)
+
+        # Bottom Scrollable Per-App Volume Mixer
+        self.audio_apps_scroll = QScrollArea()
+        self.audio_apps_scroll.setWidgetResizable(True)
+        self.audio_apps_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.audio_apps_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.audio_apps_scroll.setFixedHeight(78)
+        self.audio_apps_scroll.setStyleSheet("""
+            QScrollArea { background: transparent; border: none; }
+            QScrollArea > QWidget > QWidget { background: transparent; }
+            QScrollBar:vertical { background: transparent; width: 4px; margin: 1px 0; }
+            QScrollBar::handle:vertical { background: rgba(125, 211, 252, 110); border-radius: 2px; min-height: 16px; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+        """)
+
+        self.audio_apps_host = QWidget()
+        self.audio_apps_layout = QVBoxLayout(self.audio_apps_host)
+        self.audio_apps_layout.setContentsMargins(0, 0, 2, 0)
+        self.audio_apps_layout.setSpacing(3)
+        self.audio_apps_scroll.setWidget(self.audio_apps_host)
+        root.addWidget(self.audio_apps_scroll)
+
+        self.island_stack.addWidget(page)
+        self.on_audio_hub_updated([], [])
+
+    def _switch_audio_output(self, device_id, btn):
+        btn.setText("Switching...")
+        btn.setEnabled(False)
+        self.audio.set_default_output_device(device_id)
+
+    def _build_app_volume_row(self, app_info):
+        key = app_info["key"]
+        name = app_info["name"]
+        vol = int(app_info.get("volume", 100))
+        muted = bool(app_info.get("muted", False))
+        active = bool(app_info.get("active", False))
+
+        row = QFrame()
+        row.setFixedHeight(24)
+        border_col = "rgba(56, 189, 248, 125)" if active else "rgba(56, 189, 248, 48)"
+        row.setStyleSheet(f"""
+            QFrame {{ background: rgba(18, 30, 54, 185); border: 1px solid {border_col}; border-radius: 9px; }}
+            QFrame:hover {{ background: rgba(30, 48, 86, 215); border-color: rgba(125, 211, 252, 155); }}
+        """)
+
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(5, 0, 5, 0)
+        rl.setSpacing(5)
+
+        initial = (name[:1] or "A").upper()
+        badge = QLabel(initial)
+        badge.setFixedSize(16, 16)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        b_col = "rgba(14, 165, 233, 185)" if active else "rgba(71, 85, 105, 145)"
+        badge.setStyleSheet(f"background: {b_col}; color: #FFFFFF; border: none; border-radius: 8px; font-size: 9px; font-weight: 800;")
+        rl.addWidget(badge)
+
+        disp = name if len(name) <= 13 else name[:11] + ".."
+        name_lbl = QLabel(disp)
+        name_lbl.setFixedWidth(84)
+        name_lbl.setToolTip(name)
+        name_lbl.setStyleSheet("background: transparent; border: none; color: #F8FAFC; font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10.5px; font-weight: 600;")
+        rl.addWidget(name_lbl)
+
+        slider = AppleHorizontalPillSlider(initial=vol, muted=muted)
+        self._app_vol_sliders.append(slider)
+        rl.addWidget(slider, stretch=1)
+
+        pct_lbl = QLabel("Mute" if muted else f"{vol}%")
+        pct_lbl.setFixedWidth(30)
+        pct_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        pct_lbl.setStyleSheet(f"background: transparent; border: none; color: {'#FCA5A5' if muted else '#E2E8F0'}; font-size: 9.5px; font-weight: 700;")
+        rl.addWidget(pct_lbl)
+
+        mute_btn = AppleMiniMuteButton(muted=muted)
+        rl.addWidget(mute_btn)
+
+        def on_slider_changed(new_v):
+            pct_lbl.setText(f"{new_v}%")
+            pct_lbl.setStyleSheet("background: transparent; border: none; color: #E2E8F0; font-size: 9.5px; font-weight: 700;")
+            mute_btn.set_muted(False)
+            self.audio.set_app_volume(key, new_v)
+
+        def on_mute_clicked():
+            new_m = not mute_btn.muted
+            mute_btn.set_muted(new_m)
+            slider.set_muted(new_m)
+            pct_lbl.setText("Mute" if new_m else f"{slider._value}%")
+            pct_lbl.setStyleSheet(f"background: transparent; border: none; color: {'#FCA5A5' if new_m else '#E2E8F0'}; font-size: 9.5px; font-weight: 700;")
+            self.audio.set_app_mute(key, new_m)
+
+        slider.valueChanged.connect(on_slider_changed)
+        mute_btn.clicked.connect(on_mute_clicked)
+        return row
+
+    def on_audio_hub_updated(self, devices, apps):
+        if any(getattr(s, "_slider_down", False) for s in getattr(self, "_app_vol_sliders", [])):
+            return
+
+        while self.audio_dev_layout.count():
+            ch = self.audio_dev_layout.takeAt(0)
+            if ch.widget() is not None:
+                ch.widget().deleteLater()
+
+        if devices:
+            for dev in devices:
+                is_def = bool(dev.get("is_default", False))
+                full_name = dev.get("name", "Output")
+                label = f"{'● ' if is_def else ''}{self._short_output_label(full_name)}"
+                btn = QPushButton(label)
+                btn.setFixedHeight(21)
+                btn.setToolTip(full_name)
+                btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+                if is_def:
+                    btn.setStyleSheet("""
+                        QPushButton {
+                            background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(16, 185, 129, 200), stop:1 rgba(14, 165, 233, 210));
+                            color: #FFFFFF; border: 1px solid rgba(167, 243, 208, 220); border-radius: 10px;
+                            font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 9.5px; font-weight: 700; padding: 0 8px;
+                        }
+                    """)
+                else:
+                    btn.setStyleSheet("""
+                        QPushButton {
+                            background: rgba(24, 38, 66, 185); color: #CBD5E1;
+                            border: 1px solid rgba(56, 189, 248, 70); border-radius: 10px;
+                            font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 9.5px; font-weight: 600; padding: 0 8px;
+                        }
+                        QPushButton:hover { background: rgba(38, 64, 110, 220); color: #FFFFFF; border-color: #7DD3FC; }
+                    """)
+                    btn.clicked.connect(lambda _c, did=dev["id"], b=btn: self._switch_audio_output(did, b))
+                self.audio_dev_layout.addWidget(btn)
+        else:
+            empty_dev = QLabel("Scanning outputs...")
+            empty_dev.setStyleSheet("color: #94A3B8; font-size: 9.5px; font-weight: 600;")
+            self.audio_dev_layout.addWidget(empty_dev)
+        self.audio_dev_layout.addStretch()
+
+        self._app_vol_sliders = []
+        while self.audio_apps_layout.count():
+            ch = self.audio_apps_layout.takeAt(0)
+            if ch.widget() is not None:
+                ch.widget().deleteLater()
+
+        if apps:
+            for a in apps:
+                self.audio_apps_layout.addWidget(self._build_app_volume_row(a))
+        else:
+            empty_app = QLabel("No active app audio streams right now")
+            empty_app.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty_app.setFixedHeight(64)
+            empty_app.setStyleSheet("color: #94A3B8; font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10.5px; font-weight: 600;")
+            self.audio_apps_layout.addWidget(empty_app)
+        self.audio_apps_layout.addStretch()
 
     def _style_settings_pill(self, btn, active):
         if active:
@@ -3851,7 +4220,7 @@ class AppleDynamicNotch(QWidget):
         local_pos = self.mapFromGlobal(pos)
         if self.current_state == self.STATE_EXPANDED:
             pw = max(self._current_size.width(), self.EXPANDED_W)
-            target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (1, 2, 3) else self.EXPANDED_H
+            target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (1, 2, 3, 4) else self.EXPANDED_H
             ph = max(self._current_size.height(), target_h)
         elif self.current_state == self.STATE_HUD:
             pw = max(self._current_size.width(), self.HUD_W)
@@ -3868,10 +4237,19 @@ class AppleDynamicNotch(QWidget):
             self._outside_since = None
             return
         now = time.time()
+        app_dragging = False
+        for sl in getattr(self, "_app_vol_sliders", []):
+            try:
+                if sl._slider_down:
+                    app_dragging = True
+                    break
+            except RuntimeError:
+                pass
         dragging = (
             self.c_bright_slider.isSliderDown()
             or self.c_vol_slider.isSliderDown()
             or getattr(self.m_progress_widget, "_dragging", False)
+            or app_dragging
         )
         if dragging:
             self._outside_since = None
@@ -3910,8 +4288,10 @@ class AppleDynamicNotch(QWidget):
             self._programmatic_open_until = time.time() + 2.0
         else:
             self._programmatic_open_until = 0.0
-        target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (1, 2, 3) else self.EXPANDED_H
-        if self.active_island_mode == 2:
+        target_h = self.EXPANDED_CONTROLS_H if self.active_island_mode in (1, 2, 3, 4) else self.EXPANDED_H
+        if self.active_island_mode == 4 and hasattr(self, "audio_apps_layout"):
+            self.audio.refresh_audio_hub_async()
+        elif self.active_island_mode == 2:
             vol = self.audio.get_volume()
             if not self.c_vol_slider.isSliderDown():
                 self.c_vol_slider.blockSignals(True)
@@ -4122,6 +4502,10 @@ class DynamicNotchApp:
         controls_action = QAction("Controls", self.app)
         controls_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(2)))
         menu.addAction(controls_action)
+
+        audio_action = QAction("Audio Mixer", self.app)
+        audio_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(4)))
+        menu.addAction(audio_action)
 
         settings_action = QAction("Settings & Updates", self.app)
         settings_action.triggered.connect(lambda: (self.notch.expand_to_notch(), self.notch.switch_island_mode(3)))

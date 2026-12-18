@@ -1,7 +1,7 @@
 {
-  "version": "1.2.1",
+  "version": "1.2.2",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "93fc575709b0a3a4e2356dde473916b97f772b7300e8f237902d4a7afd11d1b5",
-  "notes": "Screenshot & Image clipboard capture with live rounded thumbnails, Img filter & automatic disk cleanup"
+  "sha256": "5e34176eaf9706f841401bd503f82c2af7de1cba417bedad27f554bb75684f93",
+  "notes": "Audio Hub: 1-click default playback Output Switcher & live Per-App Volume Mixer with per-app mute"
 }

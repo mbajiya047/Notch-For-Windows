@@ -11,11 +11,38 @@ import urllib.request
 import urllib.parse
 from PyQt6.QtCore import QObject, pyqtSignal, QThread
 
-from comtypes import COMObject
+from comtypes import COMObject, GUID, IUnknown, COMMETHOD, HRESULT
+import comtypes
+from ctypes import wintypes
 try:
     from pycaw.pycaw import AudioUtilities, IAudioMeterInformation, IAudioEndpointVolumeCallback
 except Exception:
     IAudioEndpointVolumeCallback = object
+
+CLSID_PolicyConfigClient = GUID("{870af99c-171d-4f9e-af0d-e63df40c2bc9}")
+IID_IPolicyConfig = GUID("{f8679f50-850a-41cf-9c72-430f290290c8}")
+
+
+class IPolicyConfig(IUnknown):
+    _iid_ = IID_IPolicyConfig
+    _methods_ = [
+        COMMETHOD([], HRESULT, "GetMixFormat"),
+        COMMETHOD([], HRESULT, "GetDeviceFormat"),
+        COMMETHOD([], HRESULT, "ResetDeviceFormat"),
+        COMMETHOD([], HRESULT, "SetDeviceFormat"),
+        COMMETHOD([], HRESULT, "GetProcessingPeriod"),
+        COMMETHOD([], HRESULT, "SetProcessingPeriod"),
+        COMMETHOD([], HRESULT, "GetShareMode"),
+        COMMETHOD([], HRESULT, "SetShareMode"),
+        COMMETHOD([], HRESULT, "GetPropertyValue"),
+        COMMETHOD([], HRESULT, "SetPropertyValue"),
+        COMMETHOD(
+            [], HRESULT, "SetDefaultEndpoint",
+            (["in"], wintypes.LPCWSTR, "wszDeviceId"),
+            (["in"], wintypes.UINT, "role"),
+        ),
+        COMMETHOD([], HRESULT, "SetEndpointVisibility"),
+    ]
 
 class AudioEndpointVolumeCallback(COMObject):
     _com_interfaces_ = [IAudioEndpointVolumeCallback]
@@ -49,6 +76,7 @@ def send_win32_key(vk):
 
 class AudioController(QObject):
     volume_changed = pyqtSignal(int, bool) # volume_percent, is_muted
+    audio_hub_updated = pyqtSignal(list, list) # devices, apps
 
     def __init__(self):
         super().__init__()
@@ -59,7 +87,15 @@ class AudioController(QObject):
         self._enumerator = None
         self._last_meter_refresh = 0.0
         self._cb = None
+        self._hub_worker = AudioHubWorker()
+        self._hub_worker.hub_updated.connect(self.audio_hub_updated.emit)
+        self._hub_worker.default_switched.connect(self._on_default_device_switched)
         self.init_pycaw()
+
+    def _on_default_device_switched(self):
+        self._endpoint_id = None
+        self._enumerator = None
+        self._refresh_peak_meters()
 
     def _bind_default_endpoint(self):
         """Binds (or re-binds on device connect/disconnect) the default playback volume endpoint."""
@@ -68,7 +104,7 @@ class AudioController(QObject):
             new_id = getattr(device, "id", None)
             if new_id and new_id == self._endpoint_id and self.endpoint is not None:
                 return
-            self.cleanup()
+            self._unregister_callback()
             self._endpoint_id = new_id
             if hasattr(device, "EndpointVolume"):
                 self.endpoint = device.EndpointVolume
@@ -123,13 +159,18 @@ class AudioController(QObject):
         except Exception:
             pass
 
-    def cleanup(self):
+    def _unregister_callback(self):
         if self.endpoint and self._cb:
             try:
                 self.endpoint.UnregisterControlChangeNotify(self._cb)
             except Exception:
                 pass
         self._cb = None
+
+    def cleanup(self):
+        self._unregister_callback()
+        if hasattr(self, "_hub_worker") and self._hub_worker.isRunning():
+            self._hub_worker.stop()
 
     def get_peak_value(self):
         # Fast cached read across ALL active render endpoints (Speakers + Bluetooth + USB)
@@ -200,6 +241,208 @@ class AudioController(QObject):
 
     def prev_track(self):
         send_win32_key(VK_MEDIA_PREV_TRACK)
+
+    # Output Switcher & Per-App Volume Mixer (Async COM worker)
+    def _ensure_hub_worker(self):
+        if not self._hub_worker.isRunning():
+            self._hub_worker.start()
+
+    def refresh_audio_hub_async(self):
+        self._ensure_hub_worker()
+        self._hub_worker.request_refresh()
+
+    def set_default_output_device(self, device_id):
+        self._ensure_hub_worker()
+        self._hub_worker.request_switch_device(device_id)
+
+    def set_app_volume(self, app_key, percent):
+        self._ensure_hub_worker()
+        self._hub_worker.request_app_volume(app_key, percent)
+
+    def set_app_mute(self, app_key, is_muted):
+        self._ensure_hub_worker()
+        self._hub_worker.request_app_mute(app_key, is_muted)
+
+
+class AudioHubWorker(QThread):
+    """Background COM STA worker for active render endpoint enumeration, switching & per-app sessions."""
+    hub_updated = pyqtSignal(list, list)  # devices, apps
+    default_switched = pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self._running = True
+        self._cond = threading.Condition()
+        self._pending_refresh = False
+        self._pending_device = None
+        self._pending_app_vols = {}
+        self._pending_app_mutes = {}
+        self._session_map = {}
+
+    def request_refresh(self):
+        with self._cond:
+            self._pending_refresh = True
+            self._cond.notify()
+
+    def request_switch_device(self, device_id):
+        with self._cond:
+            self._pending_device = device_id
+            self._pending_refresh = True
+            self._cond.notify()
+
+    def request_app_volume(self, app_key, percent):
+        with self._cond:
+            self._pending_app_vols[app_key] = max(0, min(100, int(percent)))
+            self._cond.notify()
+
+    def request_app_mute(self, app_key, is_muted):
+        with self._cond:
+            self._pending_app_mutes[app_key] = bool(is_muted)
+            self._cond.notify()
+
+    def _scan_hub(self):
+        devices = []
+        default_id = None
+        try:
+            sp = AudioUtilities.GetSpeakers()
+            default_id = getattr(sp, "id", None)
+        except Exception:
+            default_id = None
+
+        try:
+            enumerator = AudioUtilities.GetDeviceEnumerator()
+            col = enumerator.EnumAudioEndpoints(0, 1)  # eRender, DEVICE_STATE_ACTIVE
+            cnt = col.GetCount()
+            for i in range(cnt):
+                try:
+                    dev = AudioUtilities.CreateDevice(col.Item(i))
+                    did = getattr(dev, "id", "")
+                    name = getattr(dev, "FriendlyName", "") or "Audio Output"
+                    if did:
+                        devices.append({
+                            "id": did,
+                            "name": name,
+                            "is_default": (did == default_id),
+                        })
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        devices.sort(key=lambda d: (not d["is_default"], d["name"].lower()))
+
+        grouped = {}
+        sess_map = {}
+        try:
+            for s in AudioUtilities.GetAllSessions():
+                sv = getattr(s, "SimpleAudioVolume", None)
+                if sv is None:
+                    continue
+                if s.Process:
+                    raw = s.Process.name()
+                    key = raw.lower()
+                    disp = raw[:-4] if raw.lower().endswith(".exe") else raw
+                else:
+                    key = "__system__"
+                    disp = "System Sounds"
+                try:
+                    vol = int(round(float(sv.GetMasterVolume()) * 100.0))
+                    muted = bool(sv.GetMute())
+                except Exception:
+                    continue
+                active = (getattr(s, "State", 0) == 1)
+                sess_map.setdefault(key, []).append(sv)
+                if key not in grouped:
+                    grouped[key] = {
+                        "key": key,
+                        "name": disp,
+                        "volume": vol,
+                        "muted": muted,
+                        "active": active,
+                    }
+                else:
+                    grouped[key]["active"] = grouped[key]["active"] or active
+                    grouped[key]["volume"] = max(grouped[key]["volume"], vol)
+                    grouped[key]["muted"] = grouped[key]["muted"] and muted
+        except Exception:
+            pass
+
+        self._session_map = sess_map
+        apps = sorted(grouped.values(), key=lambda a: (not a["active"], a["key"] == "__system__", a["name"].lower()))
+        return devices, apps
+
+    def _apply_device_switch(self, device_id):
+        try:
+            pc = comtypes.CoCreateInstance(CLSID_PolicyConfigClient, interface=IPolicyConfig)
+            for role in (0, 1, 2):
+                pc.SetDefaultEndpoint(device_id, role)
+            self.default_switched.emit()
+            return True
+        except Exception as e:
+            print(f"Output switch error: {e}")
+            return False
+
+    def _get_session_handles(self, key):
+        handles = self._session_map.get(key)
+        if not handles:
+            self._scan_hub()
+            handles = self._session_map.get(key, [])
+        return handles
+
+    def run(self):
+        comtypes.CoInitialize()
+        try:
+            while self._running:
+                with self._cond:
+                    while (
+                        self._running
+                        and not self._pending_refresh
+                        and self._pending_device is None
+                        and not self._pending_app_vols
+                        and not self._pending_app_mutes
+                    ):
+                        self._cond.wait(timeout=0.5)
+                    if not self._running:
+                        return
+                    dev_id = self._pending_device
+                    self._pending_device = None
+                    vols = dict(self._pending_app_vols)
+                    self._pending_app_vols.clear()
+                    mutes = dict(self._pending_app_mutes)
+                    self._pending_app_mutes.clear()
+                    do_refresh = self._pending_refresh
+                    self._pending_refresh = False
+
+                if dev_id:
+                    self._apply_device_switch(dev_id)
+
+                for key, pct in vols.items():
+                    for sv in self._get_session_handles(key):
+                        try:
+                            sv.SetMasterVolume(pct / 100.0, None)
+                            if pct > 0 and sv.GetMute():
+                                sv.SetMute(False, None)
+                        except Exception:
+                            pass
+
+                for key, muted in mutes.items():
+                    for sv in self._get_session_handles(key):
+                        try:
+                            sv.SetMute(bool(muted), None)
+                        except Exception:
+                            pass
+
+                if do_refresh:
+                    devices, apps = self._scan_hub()
+                    self.hub_updated.emit(devices, apps)
+        finally:
+            comtypes.CoUninitialize()
+
+    def stop(self):
+        self._running = False
+        with self._cond:
+            self._cond.notify_all()
+        self.wait(1500)
 
 
 class MediaInfoWorker(QThread):
