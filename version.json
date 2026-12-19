@@ -1,7 +1,7 @@
 {
-  "version": "1.4.2",
+  "version": "1.4.3",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "10e1d7ab7c351b5609a07ee060caad97c1b9fa5eeaeec998479444cd0ab9f8d3",
-  "notes": "144Hz gliding tab pill, animated vector buttons & sliders, interruptible tab crossfades, smooth fade-in/out & WAL SQLite commits"
+  "sha256": "27e4f171c462b392defa3bc3b450bbc6df7100bc8f3e10c13b9ca9df798de544",
+  "notes": "Refined Segoe UI typography, clean numeric formatting, human-crafted labels & animated pill toggle switches"
 }
