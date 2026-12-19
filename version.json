@@ -1,7 +1,7 @@
 {
-  "version": "1.3.3",
+  "version": "1.4.0",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "85e670947b50847d92c5adbbb705d80d937a6e2643a62b6c9735a409439dbcf4",
-  "notes": "Calm natural smile music groove speed & smooth eye blinks"
+  "sha256": "de6604bd9c418d736b662a566130bbfc347415bffbc6b1be5bfac5f21e2da797",
+  "notes": "144Hz sub-pixel float animations, native Win11 DWM Customizer compositing & GPU drag, 144Hz sliders, tab slides & momentum scrolling"
 }

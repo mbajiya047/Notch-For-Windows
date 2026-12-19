@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout,
     QFrame, QScrollArea
 )
+from system_tools_service import SmoothScrollController
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".ico"}
 
@@ -220,6 +221,7 @@ class AppleDropShelfWidget(QWidget):
         self.host_lay.setContentsMargins(0, 0, 0, 0)
         self.host_lay.setSpacing(4)
         self.scroll.setWidget(self.host)
+        self._smooth_scroll = SmoothScrollController(self.scroll)
         root.addWidget(self.scroll, stretch=1)
 
     @staticmethod

@@ -48,8 +48,12 @@ from system_tools_service import (
     PrivacyMonitor,
     QuickToolsController,
     SingleInstanceBridge,
+    SmoothScrollController,
     SystemPower,
     SystemTelemetryWorker,
+    detect_display_frame_ms,
+    disable_high_res_timer,
+    enable_high_res_timer,
 )
 from updater_service import (
     APP_VERSION,
@@ -197,14 +201,18 @@ class AppleFaceCompanionWidget(QWidget):
         self.groove_phase = 0.0
         self.groove_intensity = 0.0
 
-        # Frame animation loop (50 FPS when visible; paused when hidden)
+        # Display-matched frame loop when visible; paused when hidden
+        self._last_tick_ts = time.perf_counter()
+        self._cur_dt = 0.014
         self.anim_timer = QTimer(self)
+        self.anim_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.anim_timer.timeout.connect(self._animation_tick)
 
     def showEvent(self, e):
         super().showEvent(e)
         if not self.anim_timer.isActive():
-            self.anim_timer.start(20)
+            self._last_tick_ts = time.perf_counter()
+            self.anim_timer.start(detect_display_frame_ms(self))
 
     def hideEvent(self, e):
         if self.anim_timer.isActive():
@@ -213,7 +221,10 @@ class AppleFaceCompanionWidget(QWidget):
 
     def _animation_tick(self):
         now = time.time()
-        dt = 0.020
+        perf_now = time.perf_counter()
+        dt = max(0.002, min(0.05, perf_now - self._last_tick_ts))
+        self._last_tick_ts = perf_now
+        self._cur_dt = dt
 
         # 1. Idle gentle breathing & sleepy transition (after 180s idle OR low battery when unplugged)
         idle_time = now - self.last_user_activity
@@ -235,13 +246,18 @@ class AppleFaceCompanionWidget(QWidget):
             else:
                 self._update_current_activity(elapsed)
 
-        # 3. Smooth relaxed spring interpolation towards targets
-        self.eye_offset_x += (self.target_offset_x - self.eye_offset_x) * 0.14
-        self.eye_offset_y += (self.target_offset_y - self.eye_offset_y) * 0.14
-        self.mouth_smile += (self.target_mouth_smile - self.mouth_smile) * 0.13
-        self.mouth_open += (self.target_mouth_open - self.mouth_open) * 0.15
-        self.tilt_deg += (self.target_tilt_deg - self.tilt_deg) * 0.12
-        self.bounce_y += (self.target_bounce_y - self.bounce_y) * 0.16
+        # 3. Frame-rate independent smooth exponential spring interpolation
+        a_eye = 1.0 - math.exp(-dt * 7.5)
+        a_smile = 1.0 - math.exp(-dt * 7.0)
+        a_open = 1.0 - math.exp(-dt * 8.2)
+        a_tilt = 1.0 - math.exp(-dt * 6.5)
+        a_bounce = 1.0 - math.exp(-dt * 8.8)
+        self.eye_offset_x += (self.target_offset_x - self.eye_offset_x) * a_eye
+        self.eye_offset_y += (self.target_offset_y - self.eye_offset_y) * a_eye
+        self.mouth_smile += (self.target_mouth_smile - self.mouth_smile) * a_smile
+        self.mouth_open += (self.target_mouth_open - self.mouth_open) * a_open
+        self.tilt_deg += (self.target_tilt_deg - self.tilt_deg) * a_tilt
+        self.bounce_y += (self.target_bounce_y - self.bounce_y) * a_bounce
 
         # 4. Fade micro-accents
         if self.blush_opacity > 0.0:
@@ -347,7 +363,7 @@ class AppleFaceCompanionWidget(QWidget):
             self.target_tilt_deg = math.sin(t * 0.9) * 3.0
             self.target_bounce_y = math.sin(t * 1.5) * 0.6
         elif self.current_activity == 'groove':
-            self.groove_phase += 0.085
+            self.groove_phase += 4.25 * getattr(self, "_cur_dt", 0.014)
             self.mouth_mode = 'sing'
             self.target_bounce_y = -math.fabs(math.sin(self.groove_phase)) * (0.65 + self.groove_intensity * 1.15)
             self.target_mouth_open = min(0.85, 0.22 + self.groove_intensity * 0.58 * math.fabs(math.sin(self.groove_phase * 1.1)))
@@ -682,6 +698,7 @@ class AppleWaveformWidget(QWidget):
         self.is_playing = False
         self._accent_c1 = None
         self._accent_c2 = None
+        self._last_sync_ts = time.perf_counter()
 
     def set_accent_colors(self, c1, c2):
         self._accent_c1 = QColor(c1) if c1 else None
@@ -689,7 +706,11 @@ class AppleWaveformWidget(QWidget):
         self.update()
 
     def update_audio_sync(self, peak_val, is_media_playing=False):
-        """Syncs the 10 dual-burst equalizer bars in real-time with actual audio playback."""
+        """Syncs the 10 dual-burst equalizer bars in real-time using frame-rate-independent dt smoothing."""
+        now_p = time.perf_counter()
+        dt = max(0.002, min(0.05, now_p - self._last_sync_ts))
+        self._last_sync_ts = now_p
+
         is_audio_active = bool(is_media_playing) or (peak_val > 0.015)
         self.is_playing = is_audio_active
 
@@ -706,19 +727,17 @@ class AppleWaveformWidget(QWidget):
                 targets.append(max(2.6, min(14.0, h)))
         else:
             if self.gradient_mode:
-                # Subtle cyan-violet resting wave silhouette matching the front pill mockup
                 targets = [max(2.4, p * 5.2) for p in self.PROFILE]
             else:
                 targets = [2.4] * 10
 
-        # Smooth 60 FPS attack and graceful decay (skip redundant repaints once settled)
+        att = 1.0 - math.exp(-dt * 24.0)
+        dec = 1.0 - math.exp(-dt * 9.5)
         moved = is_audio_active
         for i in range(10):
             old_b = self.bars[i]
-            if targets[i] >= old_b:
-                new_b = old_b * 0.66 + targets[i] * 0.34
-            else:
-                new_b = old_b * 0.87 + targets[i] * 0.13
+            alpha = att if targets[i] >= old_b else dec
+            new_b = old_b + (targets[i] - old_b) * alpha
             if abs(new_b - old_b) > 0.025:
                 moved = True
                 self.bars[i] = new_b
@@ -1284,6 +1303,8 @@ class AppleAlbumArtWidget(QWidget):
         self.setFixedSize(40, 40)
         self.pixmap = None
         self.old_pixmap = None
+        self._scaled_cur = None
+        self._scaled_old = None
         self.current_path = ""
         self._rim_color = QColor(255, 255, 255, 48)
         self._fallback_coral = False
@@ -1291,23 +1312,39 @@ class AppleAlbumArtWidget(QWidget):
         self._flip_start = 0.0
         self._flip_duration = 0.42
         self._flip_timer = QTimer(self)
+        self._flip_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._flip_timer.timeout.connect(self._tick_flip)
 
+    def _prescale_cover(self, px):
+        if px is None or px.isNull():
+            return None
+        dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
+        tw = int(round(self.width() * dpr))
+        th = int(round(self.height() * dpr))
+        scaled = px.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+        sx = (scaled.width() - tw) // 2
+        sy = (scaled.height() - th) // 2
+        cropped = scaled.copy(sx, sy, tw, th)
+        cropped.setDevicePixelRatio(dpr)
+        return cropped
+
     def _tick_flip(self):
-        elapsed = time.time() - self._flip_start
+        elapsed = time.perf_counter() - self._flip_start
         if elapsed >= self._flip_duration:
             self._flip_active = False
             self.old_pixmap = None
+            self._scaled_old = None
             self._flip_timer.stop()
         self.update()
 
     def trigger_flip(self, prev_px=None):
         if prev_px is not None:
             self.old_pixmap = prev_px
+            self._scaled_old = self._prescale_cover(prev_px)
         self._flip_active = True
-        self._flip_start = time.time()
+        self._flip_start = time.perf_counter()
         if not self._flip_timer.isActive():
-            self._flip_timer.start(16)
+            self._flip_timer.start(detect_display_frame_ms(self))
         self.update()
 
     def set_album_art(self, art_source, animate_flip=False, fallback_coral=False):
@@ -1341,7 +1378,9 @@ class AppleAlbumArtWidget(QWidget):
             return
 
         changed = (new_path != self.current_path) or ((new_px is None) != (prev_px is None))
+        prev_scaled = self._scaled_cur
         self.pixmap = new_px
+        self._scaled_cur = self._prescale_cover(new_px)
         self.current_path = new_path
 
         if new_px is not None:
@@ -1360,7 +1399,7 @@ class AppleAlbumArtWidget(QWidget):
         else:
             self.update()
 
-    def _draw_cover(self, p, px):
+    def _draw_cover(self, p, px, pre_scaled=None):
         rect = QRectF(0, 0, self.width(), self.height())
         if px and not px.isNull():
             path = QPainterPath()
@@ -1368,14 +1407,17 @@ class AppleAlbumArtWidget(QWidget):
             p.save()
             p.setClipPath(path)
 
-            scaled = px.scaled(
-                self.size(),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation
-            )
-            sx = (scaled.width() - self.width()) // 2
-            sy = (scaled.height() - self.height()) // 2
-            p.drawPixmap(0, 0, scaled, sx, sy, self.width(), self.height())
+            if pre_scaled is not None:
+                p.drawPixmap(0, 0, pre_scaled)
+            else:
+                scaled = px.scaled(
+                    self.size(),
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation
+                )
+                sx = (scaled.width() - self.width()) // 2
+                sy = (scaled.height() - self.height()) // 2
+                p.drawPixmap(0, 0, scaled, sx, sy, self.width(), self.height())
             p.restore()
 
             p.setPen(QPen(self._rim_color, 1.15))
@@ -1417,7 +1459,7 @@ class AppleAlbumArtWidget(QWidget):
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
         if self._flip_active:
-            raw_t = min(1.0, max(0.0, (time.time() - self._flip_start) / self._flip_duration))
+            raw_t = min(1.0, max(0.0, (time.perf_counter() - self._flip_start) / self._flip_duration))
             # Smooth cubic ease
             t = 4 * raw_t * raw_t * raw_t if raw_t < 0.5 else 1 - pow(-2 * raw_t + 2, 3) / 2.0
             angle = t * math.pi
@@ -1425,6 +1467,7 @@ class AppleAlbumArtWidget(QWidget):
             sin_a = math.sin(angle)
             scale_x = max(0.03, abs(cos_a))
             active_px = self.old_pixmap if t < 0.5 else self.pixmap
+            active_scaled = self._scaled_old if t < 0.5 else self._scaled_cur
 
             w = float(self.width())
             h = float(self.height())
@@ -1438,7 +1481,7 @@ class AppleAlbumArtWidget(QWidget):
             xf.scale(scale_x, 1.0 - 0.06 * sin_a)
             xf.translate(-cx, -cy)
             p.setTransform(xf)
-            self._draw_cover(p, active_px)
+            self._draw_cover(p, active_px, active_scaled)
 
             # Edge-on 3D shading sheen during flip
             if sin_a > 0.08:
@@ -1449,7 +1492,7 @@ class AppleAlbumArtWidget(QWidget):
             p.resetTransform()
             return
 
-        self._draw_cover(p, self.pixmap)
+        self._draw_cover(p, self.pixmap, self._scaled_cur)
 
 
 class AppleTrackProgressWidget(QWidget):
@@ -1475,6 +1518,7 @@ class AppleTrackProgressWidget(QWidget):
         self._rewind_from_pos = 0.0
         self._rewind_to_pos = 0.0
         self._rewind_timer = QTimer(self)
+        self._rewind_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._rewind_timer.timeout.connect(self._tick_rewind)
         self._accent_c1 = QColor(34, 211, 238)
         self._accent_c2 = QColor(186, 230, 253)
@@ -1523,7 +1567,7 @@ class AppleTrackProgressWidget(QWidget):
         self._rewind_active = True
         self._rewind_start_time = time.time()
         if not self._rewind_timer.isActive():
-            self._rewind_timer.start(16)
+            self._rewind_timer.start(detect_display_frame_ms(self))
         self.update()
 
     def set_timeline(self, pos_sec, dur_sec):
@@ -1997,16 +2041,22 @@ class AppleVerticalPillSlider(QWidget):
         self._slider_down = False
         self.setFixedSize(50, 120)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._last_ease_ts = time.perf_counter()
         self._ease_timer = QTimer(self)
+        self._ease_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._ease_timer.timeout.connect(self._tick_ease)
 
     def _tick_ease(self):
+        now = time.perf_counter()
+        dt = max(0.002, min(0.05, now - self._last_ease_ts))
+        self._last_ease_ts = now
+        alpha = 1.0 - math.exp(-dt * 24.0)
         diff = float(self._value) - self._visual_val
-        if abs(diff) < 0.35:
+        if abs(diff) < 0.25:
             self._visual_val = float(self._value)
             self._ease_timer.stop()
         else:
-            self._visual_val += diff * 0.35
+            self._visual_val += diff * alpha
         self.update()
 
     def value(self):
@@ -2023,7 +2073,8 @@ class AppleVerticalPillSlider(QWidget):
                 self.update()
             else:
                 if not self._ease_timer.isActive():
-                    self._ease_timer.start(16)
+                    self._last_ease_ts = time.perf_counter()
+                    self._ease_timer.start(detect_display_frame_ms(self))
             if not self.signalsBlocked():
                 self.valueChanged.emit(self._value)
 
@@ -2497,18 +2548,26 @@ class AppleDynamicNotch(QWidget):
         self.CANVAS_W = 488
         self.CANVAS_H = 182
 
-        self._current_radius = self.COLLAPSED_RADIUS
+        self._current_radius = float(self.COLLAPSED_RADIUS)
         self._current_size = QSize(self.COLLAPSED_W, self.COLLAPSED_H)
-        self._anim_start_w = self.COLLAPSED_W
-        self._anim_end_w = self.COLLAPSED_W
-        self._anim_start_h = self.COLLAPSED_H
-        self._anim_end_h = self.COLLAPSED_H
-        self._anim_start_radius = self.COLLAPSED_RADIUS
+        self._cur_w_f = float(self.COLLAPSED_W)
+        self._cur_h_f = float(self.COLLAPSED_H)
+        self._cur_r_f = float(self.COLLAPSED_RADIUS)
+        self._anim_start_w = float(self.COLLAPSED_W)
+        self._anim_end_w = float(self.COLLAPSED_W)
+        self._anim_start_h = float(self.COLLAPSED_H)
+        self._anim_end_h = float(self.COLLAPSED_H)
+        self._anim_start_radius = float(self.COLLAPSED_RADIUS)
 
-        # Persistent single spring animation (no per-transition object/slot churn)
-        self._size_anim = QPropertyAnimation(self, b"notch_size")
-        self._size_anim.finished.connect(self._on_transition_finished)
+        # Display-synced 144Hz sub-pixel float morph engine (outperforms 60Hz QPropertyAnimation)
+        self._morph_active = False
+        self._morph_start_ts = 0.0
+        self._morph_dur = 0.23
+        self._morph_timer = QTimer(self)
+        self._morph_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._morph_timer.timeout.connect(self._tick_morph)
         self._last_mask_rect = None
+        self._last_exp_mask = None
         self._hover_open_grace_until = 0.0
         self._target_exp_h = self.EXPANDED_H
 
@@ -2542,11 +2601,12 @@ class AppleDynamicNotch(QWidget):
         self._seek_hold_until = 0.0
         self._dwm_blur_applied = False
 
-        # Diagonal circular song-change wave state (top-left -> down-right, medium smooth pace)
+        # Diagonal circular song-change wave state (top-left -> down-right, 144Hz smooth)
         self._song_wave_active = False
         self._song_wave_start = 0.0
         self._song_wave_duration = 1.65
         self._song_wave_timer = QTimer(self)
+        self._song_wave_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._song_wave_timer.timeout.connect(self._tick_song_wave)
 
         # Adaptive album-art & user-theme ambient glow state
@@ -2624,10 +2684,12 @@ class AppleDynamicNotch(QWidget):
         self.tick_timer.timeout.connect(self.update_system_stats)
         self.tick_timer.start(1000)
 
-        # 60 FPS visual loop for silky smooth waveforms, glow transitions, and cursor physics
+        # Display-matched 144Hz visual loop (dt-normalized curves & cursor physics)
+        self._last_wave_ts = time.perf_counter()
         self.wave_timer = QTimer(self)
+        self.wave_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.wave_timer.timeout.connect(self.animate_waveform)
-        self.wave_timer.start(16)
+        self.wave_timer.start(detect_display_frame_ms(self))
 
         self.media_poll_timer = QTimer(self)
         self.media_poll_timer.timeout.connect(self.poll_media_session)
@@ -2700,13 +2762,13 @@ class AppleDynamicNotch(QWidget):
 
     def trigger_song_change_wave(self):
         self._song_wave_active = True
-        self._song_wave_start = time.time()
+        self._song_wave_start = time.perf_counter()
         if not self._song_wave_timer.isActive():
-            self._song_wave_timer.start(16)
+            self._song_wave_timer.start(detect_display_frame_ms(self))
         self.update()
 
     def _tick_song_wave(self):
-        if (time.time() - self._song_wave_start) >= self._song_wave_duration:
+        if (time.perf_counter() - self._song_wave_start) >= self._song_wave_duration:
             self._song_wave_active = False
             self._song_wave_timer.stop()
         self.update()
@@ -2753,36 +2815,31 @@ class AppleDynamicNotch(QWidget):
             base_w = max(72, 22 + sum(widths) + n_div + n_gaps * 6)
         return base_w + extra_w, self.COLLAPSED_H
 
-    def set_notch_size(self, size):
-        self._current_size = size
-        w = size.width()
-        h = size.height()
+    def _apply_morph_frame(self, w_f, h_f, r_f):
+        self._cur_w_f = float(w_f)
+        self._cur_h_f = float(h_f)
+        self._cur_r_f = float(r_f)
+        self._current_radius = float(r_f)
+        w_int = max(1, int(round(self._cur_w_f)))
+        h_int = max(1, int(round(self._cur_h_f)))
+        self._current_size = QSize(w_int, h_int)
+
         cw, _ = self._collapsed_target_size()
-
-        dw = float(self._anim_end_w - self._anim_start_w)
-        dh = float(self._anim_end_h - self._anim_start_h)
-        if abs(dw) >= abs(dh) and abs(dw) > 0.5:
-            frac = max(0.0, min(1.0, (w - self._anim_start_w) / dw))
-        elif abs(dh) > 0.5:
-            frac = max(0.0, min(1.0, (h - self._anim_start_h) / dh))
-        else:
-            frac = 1.0
-        self._current_radius = self._anim_start_radius + frac * (self._target_radius - self._anim_start_radius)
-
-        w_int = max(1, int(round(w)))
-        h_int = max(1, int(round(h)))
         clip_x = max(0, (self.EXPANDED_W - w_int) // 2)
         clip_w = max(1, min(self.EXPANDED_W, w_int))
 
-        # Smooth liquid-curtain content handoff with exact child clip mask (zero layout pops)
+        # Smooth liquid-curtain content handoff with cached mask diffing
         if self.current_state == self.STATE_EXPANDED:
             self.hud_view.hide()
             total_delta = float(self.EXPANDED_W - cw)
-            progress = max(0.0, min(1.0, (w - cw) / total_delta)) if total_delta > 0 else 1.0
+            progress = max(0.0, min(1.0, (self._cur_w_f - cw) / total_delta)) if total_delta > 0 else 1.0
             if progress >= 0.25:
                 if self.collapsed_view.isVisible():
                     self.collapsed_view.hide()
-                self.expanded_view.setMask(QRegion(clip_x, 0, clip_w, h_int))
+                mkey = (clip_x, clip_w, h_int)
+                if mkey != self._last_exp_mask:
+                    self._last_exp_mask = mkey
+                    self.expanded_view.setMask(QRegion(clip_x, 0, clip_w, h_int))
                 if not self.expanded_view.isVisible():
                     self.expanded_view.show()
             else:
@@ -2793,7 +2850,7 @@ class AppleDynamicNotch(QWidget):
         elif self.current_state == self.STATE_HUD:
             self.expanded_view.hide()
             switch_w = min(self.HUD_W - 14, cw + 24)
-            if w >= switch_w:
+            if self._cur_w_f >= switch_w:
                 if self.collapsed_view.isVisible():
                     self.collapsed_view.hide()
                 if not self.hud_view.isVisible():
@@ -2802,10 +2859,13 @@ class AppleDynamicNotch(QWidget):
                 if self.hud_view.isVisible():
                     self.hud_view.hide()
         else:
-            if w < self.HUD_W - 22 and self.hud_view.isVisible():
+            if self._cur_w_f < self.HUD_W - 22 and self.hud_view.isVisible():
                 self.hud_view.hide()
-            if w > cw + 55 and self.expanded_view.isVisible():
-                self.expanded_view.setMask(QRegion(clip_x, 0, clip_w, h_int))
+            if self._cur_w_f > cw + 55 and self.expanded_view.isVisible():
+                mkey = (clip_x, clip_w, h_int)
+                if mkey != self._last_exp_mask:
+                    self._last_exp_mask = mkey
+                    self.expanded_view.setMask(QRegion(clip_x, 0, clip_w, h_int))
             else:
                 if self.expanded_view.isVisible():
                     self.expanded_view.hide()
@@ -2813,6 +2873,19 @@ class AppleDynamicNotch(QWidget):
                     self.collapsed_view.show()
 
         self.update()
+
+    def set_notch_size(self, size):
+        dw = float(self._anim_end_w - self._anim_start_w)
+        dh = float(self._anim_end_h - self._anim_start_h)
+        w, h = float(size.width()), float(size.height())
+        if abs(dw) >= abs(dh) and abs(dw) > 0.5:
+            frac = max(0.0, min(1.0, (w - self._anim_start_w) / dw))
+        elif abs(dh) > 0.5:
+            frac = max(0.0, min(1.0, (h - self._anim_start_h) / dh))
+        else:
+            frac = 1.0
+        r_f = self._anim_start_radius + frac * (self._target_radius - self._anim_start_radius)
+        self._apply_morph_frame(w, h, r_f)
 
     notch_size = pyqtProperty(QSize, get_notch_size, set_notch_size)
 
@@ -2913,6 +2986,10 @@ class AppleDynamicNotch(QWidget):
             if animate and (cw, ch) != (self._current_size.width(), self._current_size.height()):
                 self.transition_to(cw, ch, self.COLLAPSED_RADIUS, self.STATE_COLLAPSED, 0)
             else:
+                self._cur_w_f = float(cw)
+                self._cur_h_f = float(ch)
+                self._cur_r_f = float(self.COLLAPSED_RADIUS)
+                self._current_radius = float(self.COLLAPSED_RADIUS)
                 self._current_size = QSize(cw, ch)
                 self._set_pill_mask(cw, ch)
                 self.update()
@@ -3436,7 +3513,7 @@ class AppleDynamicNotch(QWidget):
         self.clip_scroll.setWidgetResizable(True)
         self.clip_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.clip_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.clip_scroll.setFixedHeight(78)
+        self.clip_scroll.setFixedHeight(96)
         self.clip_scroll.setStyleSheet("""
             QScrollArea { background: transparent; border: none; }
             QScrollArea > QWidget > QWidget { background: transparent; }
@@ -3450,6 +3527,7 @@ class AppleDynamicNotch(QWidget):
         self.clip_list_layout.setContentsMargins(0, 0, 2, 0)
         self.clip_list_layout.setSpacing(3)
         self.clip_scroll.setWidget(self.clip_list_host)
+        self._clip_smooth_scroll = SmoothScrollController(self.clip_scroll)
         root.addWidget(self.clip_scroll)
 
         self.island_stack.addWidget(page)
@@ -3924,7 +4002,7 @@ class AppleDynamicNotch(QWidget):
         self.audio_apps_scroll.setWidgetResizable(True)
         self.audio_apps_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.audio_apps_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.audio_apps_scroll.setFixedHeight(78)
+        self.audio_apps_scroll.setFixedHeight(96)
         self.audio_apps_scroll.setStyleSheet("""
             QScrollArea { background: transparent; border: none; }
             QScrollArea > QWidget > QWidget { background: transparent; }
@@ -3938,6 +4016,7 @@ class AppleDynamicNotch(QWidget):
         self.audio_apps_layout.setContentsMargins(0, 0, 2, 0)
         self.audio_apps_layout.setSpacing(3)
         self.audio_apps_scroll.setWidget(self.audio_apps_host)
+        self._audio_smooth_scroll = SmoothScrollController(self.audio_apps_scroll)
         root.addWidget(self.audio_apps_scroll)
 
         self.island_stack.addWidget(page)
@@ -4504,6 +4583,10 @@ class AppleDynamicNotch(QWidget):
             """)
 
     def animate_waveform(self):
+        now_p = time.perf_counter()
+        dt = max(0.002, min(0.05, now_p - getattr(self, "_last_wave_ts", now_p)))
+        self._last_wave_ts = now_p
+
         # O(1) background-sampled WASAPI peak (zero COM stalls on GUI thread)
         peak_val = self.audio.get_peak_value()
         is_playing = (getattr(self, "media_status", "None") == "Playing") or (peak_val > 0.015)
@@ -4518,7 +4601,7 @@ class AppleDynamicNotch(QWidget):
         elif not is_playing and self.play_btn.icon_type != "play":
             self.play_btn.set_icon_type("play")
 
-        # Update visible Face Companion groove and cursor tracking smoothly at 60 FPS
+        # Update visible Face Companion groove and cursor tracking smoothly at display Hz
         cursor_pos = QCursor.pos()
         geom = self.geometry()
         dx = cursor_pos.x() - geom.center().x()
@@ -4531,7 +4614,7 @@ class AppleDynamicNotch(QWidget):
             self.exp_face_widget.trigger_groove(peak_val if is_playing else 0.0)
             self.exp_face_widget.track_cursor(dx, dy)
 
-        # Smoothly glide music scrub bar at 60fps when expanded Music tab is visible
+        # Smoothly glide music scrub bar when expanded Music tab is visible
         if (
             self.active_island_mode == 0
             and self.current_state == self.STATE_EXPANDED
@@ -4546,12 +4629,13 @@ class AppleDynamicNotch(QWidget):
         # Auto-collapse reliably whenever cursor leaves notch
         self._sync_auto_collapse(cursor_pos)
 
-        # Smoothly glide ambient album-art glow colors across song changes
+        # Frame-rate independent smooth ambient album-art glow transitions
         glow_updated = False
         if self._glow_lerp_active:
             glow_updated = True
-            self._glow_c1 = _lerp_qcolor(self._glow_c1, self._target_glow_c1, 0.14)
-            self._glow_c2 = _lerp_qcolor(self._glow_c2, self._target_glow_c2, 0.14)
+            a_glow = 1.0 - math.exp(-dt * 11.0)
+            self._glow_c1 = _lerp_qcolor(self._glow_c1, self._target_glow_c1, a_glow)
+            self._glow_c2 = _lerp_qcolor(self._glow_c2, self._target_glow_c2, a_glow)
             diff1 = abs(self._glow_c1.red() - self._target_glow_c1.red()) + abs(self._glow_c1.green() - self._target_glow_c1.green()) + abs(self._glow_c1.blue() - self._target_glow_c1.blue())
             diff2 = abs(self._glow_c2.red() - self._target_glow_c2.red()) + abs(self._glow_c2.green() - self._target_glow_c2.green()) + abs(self._glow_c2.blue() - self._target_glow_c2.blue())
             if diff1 <= 4 and diff2 <= 4:
@@ -4648,15 +4732,19 @@ class AppleDynamicNotch(QWidget):
                 self.network.refresh_async()
 
     # ==========================================
-    # ANIMATIONS & STATE TRANSITIONS (Silky 60 FPS Spring)
+    # ANIMATIONS & STATE TRANSITIONS (144Hz Sub-Pixel Morph Engine)
     # ==========================================
     def _on_transition_finished(self):
+        self._last_exp_mask = None
         if self.current_state == self.STATE_COLLAPSED:
             self.expanded_view.clearMask()
             self.expanded_view.hide()
             self.hud_view.hide()
             self.collapsed_view.show()
             cw, ch = self._collapsed_target_size()
+            self._cur_w_f, self._cur_h_f = float(cw), float(ch)
+            self._cur_r_f = float(self.COLLAPSED_RADIUS)
+            self._current_size = QSize(cw, ch)
             self._set_pill_mask(cw, ch)
         elif self.current_state == self.STATE_HUD:
             self.expanded_view.clearMask()
@@ -4674,21 +4762,34 @@ class AppleDynamicNotch(QWidget):
             self.expanded_view.show()
             self._set_pill_mask(self._current_size.width(), self._current_size.height())
 
+    def _tick_morph(self):
+        raw_p = min(1.0, max(0.0, (time.perf_counter() - self._morph_start_ts) / self._morph_dur))
+        ease_p = 1.0 - pow(1.0 - raw_p, 3.6)
+        w_f = self._anim_start_w + (self._anim_end_w - self._anim_start_w) * ease_p
+        h_f = self._anim_start_h + (self._anim_end_h - self._anim_start_h) * ease_p
+        r_f = self._anim_start_radius + (self._target_radius - self._anim_start_radius) * ease_p
+        self._apply_morph_frame(w_f, h_f, r_f)
+        if raw_p >= 1.0:
+            self._morph_timer.stop()
+            self._morph_active = False
+            self._on_transition_finished()
+
     def transition_to(self, target_w, target_h, target_radius, state, view_mode):
-        if self.current_state == state and self._current_size.width() == target_w and self._current_size.height() == target_h:
+        if self.current_state == state and int(round(self._cur_w_f)) == target_w and int(round(self._cur_h_f)) == target_h:
             return
 
         prev_state = self.current_state
         self.current_state = state
-        self._target_radius = target_radius
-        self._anim_start_w = self._current_size.width()
-        self._anim_end_w = target_w
-        self._anim_start_h = self._current_size.height()
-        self._anim_end_h = target_h
-        self._anim_start_radius = self._current_radius
+        self._target_radius = float(target_radius)
+        self._anim_start_w = float(self._cur_w_f)
+        self._anim_end_w = float(target_w)
+        self._anim_start_h = float(self._cur_h_f)
+        self._anim_end_h = float(target_h)
+        self._anim_start_radius = float(self._cur_r_f)
+        self._last_exp_mask = None
 
-        if self._size_anim.state() == QPropertyAnimation.State.Running:
-            self._size_anim.stop()
+        if self._morph_timer.isActive():
+            self._morph_timer.stop()
 
         if state in (self.STATE_EXPANDED, self.STATE_HUD) or (prev_state == self.STATE_COLLAPSED and state == self.STATE_COLLAPSED):
             self._set_pill_mask(max(target_w, self._current_size.width()), max(target_h, self._current_size.height()))
@@ -4723,17 +4824,16 @@ class AppleDynamicNotch(QWidget):
                 self.collapsed_view.hide()
 
         if state == self.STATE_HUD or prev_state == self.STATE_HUD:
-            duration = 175
+            duration_ms = 175
         elif prev_state == self.STATE_EXPANDED and state == self.STATE_EXPANDED:
-            duration = 185
+            duration_ms = 185
         else:
-            duration = 240 if state == self.STATE_EXPANDED else 195
+            duration_ms = 240 if state == self.STATE_EXPANDED else 195
 
-        self._size_anim.setDuration(duration)
-        self._size_anim.setStartValue(QSize(self._current_size))
-        self._size_anim.setEndValue(QSize(target_w, target_h))
-        self._size_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._size_anim.start()
+        self._morph_dur = duration_ms / 1000.0
+        self._morph_start_ts = time.perf_counter()
+        self._morph_active = True
+        self._morph_timer.start(detect_display_frame_ms(self))
 
     def _is_cursor_inside_notch(self, global_pos=None):
         pos = global_pos if global_pos is not None else QCursor.pos()
@@ -4761,7 +4861,7 @@ class AppleDynamicNotch(QWidget):
             return
         now = time.time()
         # Allow open animation & hover settle grace to finish cleanly before auto-collapsing
-        if self._size_anim.state() == QPropertyAnimation.State.Running or now < getattr(self, "_hover_open_grace_until", 0.0):
+        if getattr(self, "_morph_active", False) or now < getattr(self, "_hover_open_grace_until", 0.0):
             self._outside_since = None
             return
 
@@ -4923,10 +5023,10 @@ class AppleDynamicNotch(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        pw = float(self._current_size.width())
-        ph = float(self._current_size.height())
+        pw = float(getattr(self, "_cur_w_f", self._current_size.width()))
+        ph = float(getattr(self, "_cur_h_f", self._current_size.height()))
         px = (float(self.width()) - pw) / 2.0
-        radius = float(self._current_radius)
+        radius = float(getattr(self, "_cur_r_f", self._current_radius))
         rect = QRectF(px + 0.5, 0.5, pw - 1.0, ph - 1.0)
 
         # 1. Translucent Frosted Liquid Glass Obsidian Body centered on fixed static canvas
@@ -4971,7 +5071,7 @@ class AppleDynamicNotch(QWidget):
 
         # Brighter medium-paced circular liquid song-change ripple sweeping top-left -> down-right
         if self._song_wave_active:
-            raw_p = min(1.0, max(0.0, (time.time() - self._song_wave_start) / self._song_wave_duration))
+            raw_p = min(1.0, max(0.0, (time.perf_counter() - self._song_wave_start) / self._song_wave_duration))
             ease_p = 0.5 - 0.5 * math.cos(raw_p * math.pi)
             fade = math.sin(raw_p * math.pi) ** 0.75
             origin = QPointF(px + 24.0, 18.0)
@@ -5022,6 +5122,8 @@ class AppleDynamicNotch(QWidget):
 
 class DynamicNotchApp:
     def __init__(self):
+        # Enable 1ms Windows multimedia timer resolution to match 120/144Hz panels
+        enable_high_res_timer()
         # PassThrough scale factor rounding policy prevents fractional scaling blur on 125%/150% screens
         QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
         self.app = QApplication(sys.argv)
@@ -5153,6 +5255,7 @@ class DynamicNotchApp:
         if getattr(self, "customizer_win", None) is not None:
             try:
                 self.customizer_win.close()
+                self.customizer_win.deleteLater()
             except Exception:
                 pass
         if hasattr(self, "ipc"):
@@ -5173,6 +5276,10 @@ class DynamicNotchApp:
         if getattr(self.notch, "_update_downloader", None) and self.notch._update_downloader.isRunning():
             self.notch._update_downloader.wait(1000)
         self.tray.hide()
+        self.notch.close()
+        self.notch.deleteLater()
+        self.app.processEvents()
+        disable_high_res_timer()
         self.app.quit()
 
     def run(self):

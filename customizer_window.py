@@ -1,10 +1,12 @@
+import math
 import os
 import sys
+import time
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPoint, QPropertyAnimation, QEasingCurve
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPoint, QPointF, QRectF
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QBrush, QPen, QLinearGradient, QPixmap, QIcon, QCursor
 from PyQt6.QtWidgets import (
-    QApplication, QWidget, QLabel, QPushButton, QSlider, QHBoxLayout, QVBoxLayout,
+    QApplication, QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout,
     QGridLayout, QStackedWidget, QFrame
 )
 
@@ -14,6 +16,7 @@ if current_dir not in sys.path:
 
 import database as db
 import startup_service
+from system_tools_service import apply_dwm_rounded_card, detect_display_frame_ms, start_native_window_drag
 from updater_service import APP_VERSION
 
 
@@ -215,50 +218,245 @@ class HotkeyRecorderButton(QPushButton):
         super().focusOutEvent(event)
 
 
-class AppleStudioSlider(QSlider):
-    """Smooth click-anywhere & drag horizontal slider matching Apple Control Center feel."""
+class AppleStudioSlider(QWidget):
+    """Custom 144Hz vector slider with continuous sub-pixel thumb tracking and click-anywhere jump."""
 
-    def __init__(self, orientation=Qt.Orientation.Horizontal, parent=None):
-        super().__init__(orientation, parent)
+    valueChanged = pyqtSignal(int)
+    sliderReleased = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._min = 0
+        self._max = 100
+        self._step = 1
+        self._value = 0
+        self._vis_ratio = 0.0
+        self._target_ratio = 0.0
+        self._down = False
+        self._hovered = False
+        self._last_ts = time.perf_counter()
+        self.setFixedHeight(22)
+        self.setMouseTracking(True)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
 
-    def _val_from_x(self, pos_x):
-        w = max(1.0, float(self.width()) - 14.0)
-        ratio = max(0.0, min(1.0, (float(pos_x) - 7.0) / w))
-        return int(round(self.minimum() + ratio * (self.maximum() - self.minimum())))
+        self._ease_timer = QTimer(self)
+        self._ease_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._ease_timer.timeout.connect(self._tick_ease)
+
+    def setRange(self, minimum, maximum):
+        self._min = int(minimum)
+        self._max = max(self._min + 1, int(maximum))
+        self.setValue(self._value)
+
+    def setSingleStep(self, step):
+        self._step = max(1, int(step))
+
+    def minimum(self):
+        return self._min
+
+    def maximum(self):
+        return self._max
+
+    def value(self):
+        return self._value
+
+    def setValue(self, val):
+        clamped = max(self._min, min(self._max, int(val)))
+        ratio = float(clamped - self._min) / float(self._max - self._min)
+        if not self._down:
+            self._target_ratio = ratio
+        changed = clamped != self._value
+        self._value = clamped
+        if self.signalsBlocked() and not self._down:
+            self._vis_ratio = ratio
+            self._ease_timer.stop()
+            self.update()
+        else:
+            self._start_ease()
+        if changed and not self.signalsBlocked():
+            self.valueChanged.emit(clamped)
+
+    def _start_ease(self):
+        if not self._ease_timer.isActive():
+            self._last_ts = time.perf_counter()
+            self._ease_timer.setInterval(detect_display_frame_ms(self))
+            self._ease_timer.start()
+        self.update()
+
+    def _tick_ease(self):
+        now = time.perf_counter()
+        dt = max(0.001, min(0.05, now - self._last_ts))
+        self._last_ts = now
+        alpha = 1.0 - math.exp(-dt * (38.0 if self._down else 24.0))
+        diff = self._target_ratio - self._vis_ratio
+        if abs(diff) < 0.0015:
+            self._vis_ratio = self._target_ratio
+            self._ease_timer.stop()
+        else:
+            self._vis_ratio += diff * alpha
+        self.update()
+
+    def _ratio_and_val_from_x(self, pos_x):
+        pad = 9.0
+        w = max(1.0, float(self.width()) - pad * 2.0)
+        ratio = max(0.0, min(1.0, (float(pos_x) - pad) / w))
+        val = int(round(self._min + ratio * (self._max - self._min)))
+        return ratio, val
+
+    def enterEvent(self, e):
+        self._hovered = True
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(e)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.setSliderDown(True)
-            self.setValue(self._val_from_x(event.position().x()))
+            self._down = True
+            ratio, val = self._ratio_and_val_from_x(event.position().x())
+            self._target_ratio = ratio
+            self.setValue(val)
+            self._start_ease()
             event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self.isSliderDown():
-            self.setValue(self._val_from_x(event.position().x()))
+        if self._down:
+            ratio, val = self._ratio_and_val_from_x(event.position().x())
+            self._target_ratio = ratio
+            self.setValue(val)
+            self._start_ease()
             event.accept()
             return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.isSliderDown():
-            self.setValue(self._val_from_x(event.position().x()))
-            self.setSliderDown(False)
+        if event.button() == Qt.MouseButton.LeftButton and self._down:
+            ratio, val = self._ratio_and_val_from_x(event.position().x())
+            self._down = False
+            self._target_ratio = float(val - self._min) / float(self._max - self._min)
+            self.setValue(val)
+            self._start_ease()
             self.sliderReleased.emit()
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = float(self.width())
+        cy = float(self.height()) / 2.0
+        pad = 9.0
+        track_w = max(12.0, w - pad * 2.0)
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(30, 41, 59, 230))
+        p.drawRoundedRect(QRectF(pad, cy - 3.0, track_w, 6.0), 3.0, 3.0)
+
+        fill_w = max(0.0, track_w * self._vis_ratio)
+        if fill_w > 0.5:
+            grad = QLinearGradient(pad, 0.0, pad + fill_w, 0.0)
+            grad.setColorAt(0.0, QColor("#0EA5E9"))
+            grad.setColorAt(1.0, QColor("#22D3EE"))
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(QRectF(pad, cy - 3.0, fill_w, 6.0), 3.0, 3.0)
+
+        kx = pad + fill_w
+        if self._hovered or self._down:
+            p.setBrush(QColor(34, 211, 238, 70 if self._down else 48))
+            p.drawEllipse(QPointF(kx, cy), 10.5 if self._down else 9.0, 10.5 if self._down else 9.0)
+
+        r = 7.6 if self._down else (7.0 if self._hovered else 6.5)
+        p.setBrush(QColor(255, 255, 255))
+        p.setPen(QPen(QColor("#22D3EE"), 2.0))
+        p.drawEllipse(QPointF(kx, cy), r, r)
+
+
+class _SlidingStackedWidget(QStackedWidget):
+    """144Hz snapshot-composited horizontal slide transitions between settings tabs."""
+
+    class _Overlay(QWidget):
+        def __init__(self, parent):
+            super().__init__(parent)
+            self.pix_old = None
+            self.pix_new = None
+            self.progress = 0.0
+            self.direction = 1
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self.hide()
+
+        def paintEvent(self, e):
+            if self.pix_old is None or self.pix_new is None:
+                return
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            w = float(self.width())
+            offset = self.progress * w * self.direction
+            p.setOpacity(max(0.15, 1.0 - self.progress * 0.7))
+            p.drawPixmap(QPointF(-offset, 0.0), self.pix_old)
+            p.setOpacity(min(1.0, 0.35 + self.progress * 0.65))
+            p.drawPixmap(QPointF((w * self.direction) - offset, 0.0), self.pix_new)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._overlay = self._Overlay(self)
+        self._anim_start = 0.0
+        self._anim_dur = 0.17
+        self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.timeout.connect(self._tick)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._overlay.setGeometry(self.rect())
+
+    def slide_to(self, idx):
+        old_idx = self.currentIndex()
+        if idx == old_idx:
+            return
+        if not self.isVisible() or self.width() <= 0 or old_idx < 0:
+            self.setCurrentIndex(idx)
+            return
+
+        old_w = self.widget(old_idx)
+        new_w = self.widget(idx)
+        self._overlay.direction = 1 if idx > old_idx else -1
+        self._overlay.pix_old = old_w.grab()
+        self.setCurrentIndex(idx)
+        new_w.resize(self.size())
+        self._overlay.pix_new = new_w.grab()
+        self._overlay.progress = 0.0
+        self._overlay.setGeometry(self.rect())
+        self._overlay.show()
+        self._overlay.raise_()
+        self._anim_start = time.perf_counter()
+        self._timer.setInterval(detect_display_frame_ms(self))
+        self._timer.start()
+
+    def _tick(self):
+        raw = min(1.0, max(0.0, (time.perf_counter() - self._anim_start) / self._anim_dur))
+        self._overlay.progress = 1.0 - pow(1.0 - raw, 3.0)
+        if raw >= 1.0:
+            self._timer.stop()
+            self._overlay.hide()
+            self._overlay.pix_old = None
+            self._overlay.pix_new = None
+        else:
+            self._overlay.update()
+
 
 class NotchCustomizerWindow(QWidget):
-    """Frameless Apple-glass Customizer Studio that edits & previews DynamicNotch settings live."""
+    """Native DWM-rounded Apple-glass Customizer Studio with 144Hz animations & zero-stutter drag."""
 
     def __init__(self, notch_window=None, app_icon=None):
         super().__init__()
         self.notch = notch_window
-        self._drag_offset = None
+        self._dwm_rounded = False
         self._bg_cache = None
         self._bg_dpr = None
         self._settings_cache = {}
@@ -273,16 +471,18 @@ class NotchCustomizerWindow(QWidget):
         self._clip_age_buttons = {}
         self._focus_preset_buttons = {}
 
-        # Debounce SQLite commits while dragging sliders (60 FPS live preview -> 1 clean write)
+        # Debounce SQLite commits while dragging sliders (144Hz live preview -> 1 clean write)
         self._pending_db_writes = {}
         self._db_flush_timer = QTimer(self)
         self._db_flush_timer.setSingleShot(True)
         self._db_flush_timer.setInterval(140)
         self._db_flush_timer.timeout.connect(self._flush_pending_writes)
 
-        self._open_anim = QPropertyAnimation(self, b"windowOpacity")
-        self._open_anim.setDuration(155)
-        self._open_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        # 144Hz smooth fade-in timer
+        self._fade_start = 0.0
+        self._fade_timer = QTimer(self)
+        self._fade_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._fade_timer.timeout.connect(self._tick_fade_in)
 
         self.setWindowTitle("DynamicNotch Customizer Studio")
         if app_icon is not None:
@@ -291,7 +491,6 @@ class NotchCustomizerWindow(QWidget):
             Qt.WindowType.Window
             | Qt.WindowType.FramelessWindowHint
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFixedSize(560, 610)
 
         self._build_ui()
@@ -452,8 +651,8 @@ class NotchCustomizerWindow(QWidget):
             self._tab_buttons.append(tb)
         root.addLayout(nav_row)
 
-        # Page Stack
-        self.stack = QStackedWidget()
+        # Page Stack with 144Hz slide transition
+        self.stack = _SlidingStackedWidget()
         self.stack.addWidget(self._build_appearance_page())
         self.stack.addWidget(self._build_behavior_page())
         self.stack.addWidget(self._build_system_page())
@@ -528,10 +727,9 @@ class NotchCustomizerWindow(QWidget):
         glow_card, glow_lay = self._make_card("Border & Ambient Glow Intensity", "0% subtle — 150% vivid")
         glow_row = QHBoxLayout()
         glow_row.setSpacing(10)
-        self.glow_slider = AppleStudioSlider(Qt.Orientation.Horizontal)
+        self.glow_slider = AppleStudioSlider()
         self.glow_slider.setRange(0, 150)
         self.glow_slider.setSingleStep(5)
-        self._style_slider(self.glow_slider)
         self.glow_slider.valueChanged.connect(self._on_glow_changed)
         self.glow_slider.sliderReleased.connect(self._flush_pending_writes)
         glow_row.addWidget(self.glow_slider, stretch=1)
@@ -594,9 +792,8 @@ class NotchCustomizerWindow(QWidget):
             "font-size: 11px; font-weight: 600;"
         )
         offset_row.addWidget(off_lbl)
-        self.offset_slider = AppleStudioSlider(Qt.Orientation.Horizontal)
+        self.offset_slider = AppleStudioSlider()
         self.offset_slider.setRange(0, 24)
-        self._style_slider(self.offset_slider)
         self.offset_slider.valueChanged.connect(self._on_offset_changed)
         self.offset_slider.sliderReleased.connect(self._flush_pending_writes)
         offset_row.addWidget(self.offset_slider, stretch=1)
@@ -788,7 +985,7 @@ class NotchCustomizerWindow(QWidget):
     # Synchronization & Live Apply
     # ------------------------------------------
     def _switch_tab(self, idx):
-        self.stack.setCurrentIndex(idx)
+        self.stack.slide_to(idx)
         for i, btn in enumerate(self._tab_buttons):
             self._style_choice_btn(btn, i == idx)
 
@@ -1073,6 +1270,13 @@ class NotchCustomizerWindow(QWidget):
         self.sync_from_db(refresh_startup=False)
         self._notify_notch("Restored all settings to factory defaults", refresh_clipboard=True)
 
+    def _tick_fade_in(self):
+        raw = min(1.0, max(0.0, (time.perf_counter() - self._fade_start) / 0.14))
+        eased = 1.0 - pow(1.0 - raw, 3.0)
+        self.setWindowOpacity(eased)
+        if raw >= 1.0:
+            self._fade_timer.stop()
+
     def show_centered(self):
         self._flush_pending_writes()
         self.sync_from_db(refresh_startup=True)
@@ -1084,35 +1288,30 @@ class NotchCustomizerWindow(QWidget):
             x = geo.x() + (geo.width() - self.width()) // 2
             y = geo.y() + max(48, (geo.height() - self.height()) // 2)
             self.move(x, y)
-        self._open_anim.stop()
+        self._fade_timer.stop()
         self.setWindowOpacity(0.0)
         self.show()
+        self._dwm_rounded = apply_dwm_rounded_card(self, border_colorref=0x00F8BD38)
         self.raise_()
         self.activateWindow()
-        self._open_anim.setStartValue(0.0)
-        self._open_anim.setEndValue(1.0)
-        self._open_anim.start()
+        self._fade_start = time.perf_counter()
+        self._fade_timer.setInterval(detect_display_frame_ms(self))
+        self._fade_timer.start()
 
     def closeEvent(self, event):
+        self._fade_timer.stop()
         self._flush_pending_writes()
         super().closeEvent(event)
 
     # ------------------------------------------
-    # Dragging & Cached High-DPI Glass Paint
+    # Native DWM Window Dragging & Cached High-DPI Glass Paint
     # ------------------------------------------
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 64:
-            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            if start_native_window_drag(self):
+                event.accept()
+                return
         super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):
-        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-            self.move(event.globalPosition().toPoint() - self._drag_offset)
-        super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        self._drag_offset = None
-        super().mouseReleaseEvent(event)
 
     def _ensure_bg_cache(self):
         dpr = float(self.devicePixelRatioF() or 1.0)
@@ -1121,33 +1320,24 @@ class NotchCustomizerWindow(QWidget):
         self._bg_dpr = dpr
         pix = QPixmap(int(round(self.width() * dpr)), int(round(self.height() * dpr)))
         pix.setDevicePixelRatio(dpr)
-        pix.fill(Qt.GlobalColor.transparent)
 
         p = QPainter(pix)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = self.rect().adjusted(1, 1, -1, -1)
-        path = QPainterPath()
-        path.addRoundedRect(float(r.x()), float(r.y()), float(r.width()), float(r.height()), 22.0, 22.0)
-
-        p.save()
-        p.setClipPath(path)
         bg = QLinearGradient(0, 0, 0, float(self.height()))
-        bg.setColorAt(0.0, QColor(18, 28, 52, 245))
-        bg.setColorAt(0.55, QColor(11, 18, 34, 248))
-        bg.setColorAt(1.0, QColor(8, 13, 25, 250))
-        p.fillPath(path, QBrush(bg))
+        bg.setColorAt(0.0, QColor(16, 26, 48))
+        bg.setColorAt(0.55, QColor(11, 18, 34))
+        bg.setColorAt(1.0, QColor(8, 13, 25))
+        p.fillRect(self.rect(), bg)
 
-        sheen = QLinearGradient(0, 0, 0, 64)
+        sheen = QLinearGradient(0, 0, 0, 68)
         sheen.setColorAt(0.0, QColor(125, 211, 252, 34))
         sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillRect(0, 0, self.width(), 64, sheen)
-        p.restore()
+        p.fillRect(0, 0, self.width(), 68, sheen)
 
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor(56, 189, 248, 150), 2.0))
-        p.drawPath(path)
-        p.setPen(QPen(QColor(255, 255, 255, 195), 0.9))
-        p.drawPath(path)
+        if not self._dwm_rounded:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(56, 189, 248, 150), 2.0))
+            p.drawRect(self.rect().adjusted(1, 1, -1, -1))
         p.end()
         self._bg_cache = pix
 

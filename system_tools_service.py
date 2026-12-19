@@ -1,5 +1,6 @@
 import ctypes
 from ctypes import wintypes
+import math
 import os
 import threading
 import time
@@ -7,7 +8,8 @@ import winreg
 from multiprocessing.connection import Client, Listener
 
 import psutil
-from PyQt6.QtCore import QObject, QThread, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QThread, QTimer, Qt, pyqtSignal
+from PyQt6.QtWidgets import QApplication
 
 
 class SingleInstanceBridge(QObject):
@@ -389,4 +391,125 @@ class SystemTelemetryWorker(QThread):
         with self._cond:
             self._cond.notify_all()
         self.wait(1200)
+
+
+_HIRES_ACTIVE = False
+
+
+def enable_high_res_timer():
+    """Enables 1ms Windows multimedia timer resolution so 120/144Hz Qt animations never quantize to 15.6ms."""
+    global _HIRES_ACTIVE
+    if not _HIRES_ACTIVE:
+        try:
+            ctypes.windll.winmm.timeBeginPeriod(1)
+            _HIRES_ACTIVE = True
+        except Exception:
+            pass
+
+
+def disable_high_res_timer():
+    global _HIRES_ACTIVE
+    if _HIRES_ACTIVE:
+        try:
+            ctypes.windll.winmm.timeEndPeriod(1)
+        except Exception:
+            pass
+        _HIRES_ACTIVE = False
+
+
+def detect_display_frame_ms(widget=None):
+    """Returns adaptive frame interval in ms matched to monitor Hz (7ms @ 144Hz, 8ms @ 120Hz, 16ms @ 60Hz)."""
+    hz = 60.0
+    try:
+        scr = widget.screen() if (widget is not None and hasattr(widget, "screen")) else None
+        if scr is None:
+            scr = QApplication.primaryScreen()
+        if scr is not None:
+            hz = max(60.0, min(165.0, float(scr.refreshRate() or 60.0)))
+    except Exception:
+        hz = 60.0
+    return max(6, min(16, int(round(1000.0 / hz))))
+
+
+def apply_dwm_rounded_card(widget, border_colorref=0x00F8BD38):
+    """Applies native Windows 11 DWM GPU-composited rounded corners & subtle colored rim."""
+    try:
+        hwnd = int(widget.winId())
+        dwmapi = ctypes.windll.dwmapi
+        pref = wintypes.DWORD(2)  # DWMWCP_ROUND
+        rc1 = dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+        if border_colorref is not None:
+            bcol = wintypes.DWORD(int(border_colorref))
+            dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(bcol), ctypes.sizeof(bcol))
+        return rc1 == 0
+    except Exception:
+        return False
+
+
+def start_native_window_drag(widget):
+    """Hands frameless window dragging directly to Windows DWM for native 144Hz smooth drag."""
+    try:
+        hwnd = int(widget.winId())
+        user32 = ctypes.windll.user32
+        user32.ReleaseCapture()
+        user32.SendMessageW(hwnd, 0x0112, 0xF012, 0)  # WM_SYSCOMMAND, SC_MOVE | HTCAPTION
+        return True
+    except Exception:
+        return False
+
+
+class SmoothScrollController(QObject):
+    """Exponential momentum wheel smoothing at monitor refresh rate for QScrollArea."""
+
+    def __init__(self, scroll_area):
+        super().__init__(scroll_area)
+        self._sa = scroll_area
+        self._target_y = 0.0
+        self._cur_y = 0.0
+        self._last_ts = 0.0
+        self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.timeout.connect(self._tick)
+        scroll_area.installEventFilter(self)
+        scroll_area.viewport().installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if obj in (self._sa, self._sa.viewport()) and event.type() == QEvent.Type.Wheel:
+            sb = self._sa.verticalScrollBar()
+            if sb is None or sb.maximum() <= 0:
+                return False
+            delta = event.pixelDelta().y()
+            if delta == 0:
+                delta = event.angleDelta().y() * 0.45
+            if delta == 0:
+                return False
+            if not self._timer.isActive():
+                self._cur_y = float(sb.value())
+                self._target_y = float(sb.value())
+                self._last_ts = time.perf_counter()
+                self._timer.setInterval(detect_display_frame_ms(self._sa))
+                self._timer.start()
+            self._target_y = max(0.0, min(float(sb.maximum()), self._target_y - float(delta)))
+            event.accept()
+            return True
+        return super().eventFilter(obj, event)
+
+    def _tick(self):
+        sb = self._sa.verticalScrollBar()
+        if sb is None:
+            self._timer.stop()
+            return
+        now = time.perf_counter()
+        dt = max(0.001, min(0.05, now - self._last_ts))
+        self._last_ts = now
+        alpha = 1.0 - math.exp(-dt * 20.0)
+        diff = self._target_y - self._cur_y
+        if abs(diff) < 0.45:
+            self._cur_y = self._target_y
+            sb.setValue(int(round(self._cur_y)))
+            self._timer.stop()
+        else:
+            self._cur_y += diff * alpha
+            sb.setValue(int(round(self._cur_y)))
+
 
