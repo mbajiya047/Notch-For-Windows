@@ -73,8 +73,11 @@ def _make_swatch_icon(hex1, hex2):
     grad.setColorAt(0.0, QColor(hex1))
     grad.setColorAt(1.0, QColor(hex2))
     p.setBrush(QBrush(grad))
-    p.setPen(QPen(QColor(255, 255, 255, 195), 1.2))
+    p.setPen(QPen(QColor(255, 255, 255, 220), 1.2))
     p.drawEllipse(2, 2, 12, 12)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(QColor(0, 0, 0, 130), 1.0))
+    p.drawEllipse(1, 1, 14, 14)
     p.end()
     return QIcon(pix)
 
@@ -143,8 +146,8 @@ class HotkeyRecorderButton(QPushButton):
             self.setText("Listening... Press keys")
             self.setStyleSheet("""
                 QPushButton {
-                    background: rgba(14, 165, 233, 215); color: #FFFFFF;
-                    border: 1.5px solid #BAE6FD; border-radius: 12px;
+                    background: #FFFFFF; color: #000000;
+                    border: 1.5px solid #FFFFFF; border-radius: 12px;
                     font-family: 'Segoe UI Variable Display', -apple-system, sans-serif;
                     font-size: 11.5px; font-weight: 700; padding: 0 12px;
                 }
@@ -153,13 +156,13 @@ class HotkeyRecorderButton(QPushButton):
             self.setText(f"Shortcut:  {_format_hotkey_label(self._hotkey)}")
             self.setStyleSheet("""
                 QPushButton {
-                    background: rgba(24, 40, 72, 215); color: #F8FAFC;
-                    border: 1px solid rgba(56, 189, 248, 125); border-radius: 12px;
+                    background: #0D0D0D; color: #FFFFFF;
+                    border: 1px solid rgba(255, 255, 255, 95); border-radius: 12px;
                     font-family: 'Segoe UI Variable Display', -apple-system, sans-serif;
                     font-size: 11.5px; font-weight: 700; padding: 0 12px;
                 }
                 QPushButton:hover {
-                    background: rgba(34, 58, 102, 235); border: 1px solid #BAE6FD;
+                    background: #1E1E1E; color: #FFFFFF; border: 1px solid #FFFFFF;
                 }
             """)
 
@@ -355,25 +358,25 @@ class AppleStudioSlider(QWidget):
         track_w = max(12.0, w - pad * 2.0)
 
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(30, 41, 59, 230))
+        p.setBrush(QColor(38, 38, 38, 240))
         p.drawRoundedRect(QRectF(pad, cy - 3.0, track_w, 6.0), 3.0, 3.0)
 
         fill_w = max(0.0, track_w * self._vis_ratio)
         if fill_w > 0.5:
             grad = QLinearGradient(pad, 0.0, pad + fill_w, 0.0)
-            grad.setColorAt(0.0, QColor("#0EA5E9"))
-            grad.setColorAt(1.0, QColor("#22D3EE"))
+            grad.setColorAt(0.0, QColor("#D4D4D4"))
+            grad.setColorAt(1.0, QColor("#FFFFFF"))
             p.setBrush(QBrush(grad))
             p.drawRoundedRect(QRectF(pad, cy - 3.0, fill_w, 6.0), 3.0, 3.0)
 
         kx = pad + fill_w
         if self._hovered or self._down:
-            p.setBrush(QColor(34, 211, 238, 70 if self._down else 48))
+            p.setBrush(QColor(255, 255, 255, 65 if self._down else 42))
             p.drawEllipse(QPointF(kx, cy), 10.5 if self._down else 9.0, 10.5 if self._down else 9.0)
 
         r = 7.6 if self._down else (7.0 if self._hovered else 6.5)
         p.setBrush(QColor(255, 255, 255))
-        p.setPen(QPen(QColor("#22D3EE"), 2.0))
+        p.setPen(QPen(QColor(0, 0, 0), 2.0))
         p.drawEllipse(QPointF(kx, cy), r, r)
 
 
@@ -394,6 +397,7 @@ class _SlidingStackedWidget(QStackedWidget):
             if self.pix_old is None or self.pix_new is None:
                 return
             p = QPainter(self)
+            p.fillRect(self.rect(), QColor(0, 0, 0))
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             w = float(self.width())
             offset = self.progress * w * self.direction
@@ -492,6 +496,15 @@ class NotchCustomizerWindow(QWidget):
             | Qt.WindowType.FramelessWindowHint
         )
         self.setFixedSize(560, 610)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        self.setObjectName("dnCustomizerStudio")
+        self.setStyleSheet("""
+            QWidget#dnCustomizerStudio { background-color: #000000; }
+            QToolTip {
+                background-color: #0D0D0D; color: #FFFFFF;
+                border: 1px solid #FFFFFF; border-radius: 6px; padding: 4px 7px;
+            }
+        """)
 
         self._build_ui()
         self.sync_from_db(refresh_startup=True)
@@ -500,13 +513,29 @@ class NotchCustomizerWindow(QWidget):
     # Shared UI Factories (Zero Duplication)
     # ------------------------------------------
     @staticmethod
+    def _set_black_surface(widget):
+        pal = widget.palette()
+        pal.setColor(pal.ColorRole.Window, QColor(0, 0, 0))
+        widget.setPalette(pal)
+        widget.setAutoFillBackground(True)
+
+    @staticmethod
+    def _make_field_label(text, size=10.5):
+        lbl = QLabel(text)
+        lbl.setStyleSheet(
+            "background: transparent; border: none; color: #FFFFFF; "
+            "font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
+            f"font-size: {size}px; font-weight: 600;"
+        )
+        return lbl
+
+    @staticmethod
     def _make_card(title, subtitle=None):
         card = QFrame()
         card.setStyleSheet("""
             QFrame {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:0 rgba(20, 34, 62, 200), stop:1 rgba(12, 20, 38, 218));
-                border: 1px solid rgba(56, 189, 248, 85);
+                background: #0A0A0A;
+                border: 1px solid rgba(255, 255, 255, 52);
                 border-radius: 16px;
             }
         """)
@@ -527,7 +556,7 @@ class NotchCustomizerWindow(QWidget):
         if subtitle:
             s_lbl = QLabel(subtitle)
             s_lbl.setStyleSheet(
-                "background: transparent; border: none; color: #94A3B8; "
+                "background: transparent; border: none; color: #D4D4D4; "
                 "font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
                 "font-size: 10.5px; font-weight: 600;"
             )
@@ -545,45 +574,56 @@ class NotchCustomizerWindow(QWidget):
         if active:
             btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                        stop:0 rgba(37, 99, 235, 225), stop:1 rgba(14, 165, 233, 225));
-                    color: #FFFFFF; border: 1px solid rgba(186, 230, 253, 220); border-radius: 11px;
+                    background: #FFFFFF; color: #000000;
+                    border: 1px solid #FFFFFF; border-radius: 11px;
                     font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
                     font-size: 11px; font-weight: 700; {align_css}
                 }}
-                QPushButton:hover {{ border: 1.5px solid #FFFFFF; }}
+                QPushButton:hover {{ background: #EAEAEA; border: 1.5px solid #FFFFFF; }}
             """)
         else:
             btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: rgba(24, 38, 66, 185); color: #CBD5E1;
-                    border: 1px solid rgba(56, 189, 248, 70); border-radius: 11px;
+                    background: #0F0F0F; color: #FFFFFF;
+                    border: 1px solid rgba(255, 255, 255, 58); border-radius: 11px;
                     font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
                     font-size: 11px; font-weight: 600; {align_css}
                 }}
                 QPushButton:hover {{
-                    background: rgba(38, 64, 110, 220); color: #FFFFFF;
-                    border: 1px solid rgba(186, 230, 253, 170);
+                    background: #1F1F1F; color: #FFFFFF;
+                    border: 1px solid #FFFFFF;
                 }}
             """)
 
     @staticmethod
-    def _style_slider(slider):
-        slider.setStyleSheet("""
-            QSlider::groove:horizontal {
-                height: 6px; border-radius: 3px;
-                background: rgba(30, 41, 59, 220);
-            }
-            QSlider::sub-page:horizontal {
-                height: 6px; border-radius: 3px;
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0EA5E9, stop:1 #22D3EE);
-            }
-            QSlider::handle:horizontal {
-                width: 16px; height: 16px; margin: -5px 0;
-                border-radius: 8px; background: #FFFFFF;
-                border: 2px solid #22D3EE;
-            }
-        """)
+    def _style_toggle_btn(btn, on):
+        state_key = ("toggle", bool(on))
+        if btn.property("_dn_btn_state") == state_key:
+            return
+        btn.setProperty("_dn_btn_state", state_key)
+        if on:
+            btn.setStyleSheet("""
+                QPushButton {
+                    background: #141414; color: #FFFFFF;
+                    border: 1.5px solid #FFFFFF; border-radius: 11px;
+                    font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
+                    font-size: 11px; font-weight: 700; padding: 0 10px;
+                }
+                QPushButton:hover { background: #222222; border: 1.5px solid #FFFFFF; }
+            """)
+        else:
+            btn.setStyleSheet("""
+                QPushButton {
+                    background: #080808; color: #B5B5B5;
+                    border: 1px solid rgba(255, 255, 255, 42); border-radius: 11px;
+                    font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
+                    font-size: 11px; font-weight: 600; padding: 0 10px;
+                }
+                QPushButton:hover {
+                    background: #161616; color: #FFFFFF;
+                    border: 1px solid rgba(255, 255, 255, 130);
+                }
+            """)
 
     # ------------------------------------------
     # Window UI Layout
@@ -606,7 +646,7 @@ class NotchCustomizerWindow(QWidget):
         )
         app_sub = QLabel(f"Live Personalization Studio  •  v{APP_VERSION}")
         app_sub.setStyleSheet(
-            "color: #7DD3FC; font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
+            "color: #D4D4D4; font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
             "font-size: 11px; font-weight: 600;"
         )
         title_col.addWidget(app_title)
@@ -616,8 +656,8 @@ class NotchCustomizerWindow(QWidget):
         live_badge = QLabel("● Live Sync")
         live_badge.setFixedHeight(24)
         live_badge.setStyleSheet("""
-            background: rgba(16, 185, 129, 38); color: #6EE7B7;
-            border: 1px solid rgba(52, 211, 153, 120); border-radius: 12px;
+            background: #111111; color: #FFFFFF;
+            border: 1px solid rgba(255, 255, 255, 115); border-radius: 12px;
             font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
             font-size: 10.5px; font-weight: 700; padding: 0 10px;
         """)
@@ -629,11 +669,11 @@ class NotchCustomizerWindow(QWidget):
         close_x.clicked.connect(self.close)
         close_x.setStyleSheet("""
             QPushButton {
-                background: rgba(30, 41, 59, 195); color: #E2E8F0;
-                border: 1px solid rgba(148, 163, 184, 90); border-radius: 14px;
+                background: #111111; color: #FFFFFF;
+                border: 1px solid rgba(255, 255, 255, 85); border-radius: 14px;
                 font-size: 15px; font-weight: 700;
             }
-            QPushButton:hover { background: rgba(239, 68, 68, 210); color: #FFFFFF; border-color: #FCA5A5; }
+            QPushButton:hover { background: #FFFFFF; color: #000000; border-color: #FFFFFF; }
         """)
         title_bar.addWidget(close_x)
         root.addLayout(title_bar)
@@ -641,7 +681,7 @@ class NotchCustomizerWindow(QWidget):
         # Navigation Tabs
         nav_row = QHBoxLayout()
         nav_row.setSpacing(6)
-        tabs = ["Appearance & Pill", "Display & Controls", "Clipboard & App"]
+        tabs = ["Appearance && Pill", "Display && Controls", "Clipboard && App"]
         for idx, text in enumerate(tabs):
             tb = QPushButton(text)
             tb.setFixedHeight(32)
@@ -663,7 +703,7 @@ class NotchCustomizerWindow(QWidget):
         footer.setSpacing(8)
         self.footer_status = QLabel("All changes save automatically & apply live")
         self.footer_status.setStyleSheet(
-            "color: #94A3B8; font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
+            "color: #D4D4D4; font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
             "font-size: 11px; font-weight: 600;"
         )
         footer.addWidget(self.footer_status, stretch=1)
@@ -674,12 +714,12 @@ class NotchCustomizerWindow(QWidget):
         reset_btn.clicked.connect(self._on_reset_defaults)
         reset_btn.setStyleSheet("""
             QPushButton {
-                background: rgba(30, 41, 59, 195); color: #CBD5E1;
-                border: 1px solid rgba(148, 163, 184, 90); border-radius: 11px;
+                background: #111111; color: #FFFFFF;
+                border: 1px solid rgba(255, 255, 255, 80); border-radius: 11px;
                 font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
                 font-size: 11px; font-weight: 600; padding: 0 12px;
             }
-            QPushButton:hover { background: rgba(239, 68, 68, 175); color: #FFFFFF; border-color: #FCA5A5; }
+            QPushButton:hover { background: #262626; color: #FFFFFF; border-color: #FFFFFF; }
         """)
         footer.addWidget(reset_btn)
 
@@ -690,12 +730,12 @@ class NotchCustomizerWindow(QWidget):
         done_btn.clicked.connect(self.close)
         done_btn.setStyleSheet("""
             QPushButton {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563EB, stop:1 #06B6D4);
-                color: #FFFFFF; border: 1px solid #BAE6FD; border-radius: 11px;
+                background: #FFFFFF; color: #000000;
+                border: 1px solid #FFFFFF; border-radius: 11px;
                 font-family: 'Segoe UI Variable Display', -apple-system, sans-serif;
                 font-size: 11.5px; font-weight: 700; padding: 0 16px;
             }
-            QPushButton:hover { border: 1.5px solid #FFFFFF; }
+            QPushButton:hover { background: #E5E5E5; border: 1.5px solid #FFFFFF; }
         """)
         footer.addWidget(done_btn)
         root.addLayout(footer)
@@ -704,6 +744,7 @@ class NotchCustomizerWindow(QWidget):
 
     def _build_appearance_page(self):
         page = QWidget()
+        self._set_black_surface(page)
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 2, 0, 2)
         lay.setSpacing(10)
@@ -738,7 +779,7 @@ class NotchCustomizerWindow(QWidget):
         self.glow_val_lbl.setFixedWidth(44)
         self.glow_val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.glow_val_lbl.setStyleSheet(
-            "background: transparent; border: none; color: #7DD3FC; "
+            "background: transparent; border: none; color: #FFFFFF; "
             "font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; "
             "font-size: 12px; font-weight: 700;"
         )
@@ -773,6 +814,7 @@ class NotchCustomizerWindow(QWidget):
 
     def _build_behavior_page(self):
         page = QWidget()
+        self._set_black_surface(page)
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 2, 0, 2)
         lay.setSpacing(10)
@@ -785,13 +827,7 @@ class NotchCustomizerWindow(QWidget):
 
         offset_row = QHBoxLayout()
         offset_row.setSpacing(10)
-        off_lbl = QLabel("Top Gap:")
-        off_lbl.setStyleSheet(
-            "background: transparent; border: none; color: #CBD5E1; "
-            "font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
-            "font-size: 11px; font-weight: 600;"
-        )
-        offset_row.addWidget(off_lbl)
+        offset_row.addWidget(self._make_field_label("Top Gap:", size=11))
         self.offset_slider = AppleStudioSlider()
         self.offset_slider.setRange(0, 24)
         self.offset_slider.valueChanged.connect(self._on_offset_changed)
@@ -801,7 +837,7 @@ class NotchCustomizerWindow(QWidget):
         self.offset_val_lbl.setFixedWidth(48)
         self.offset_val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.offset_val_lbl.setStyleSheet(
-            "background: transparent; border: none; color: #7DD3FC; "
+            "background: transparent; border: none; color: #FFFFFF; "
             "font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; "
             "font-size: 11.5px; font-weight: 700;"
         )
@@ -828,7 +864,7 @@ class NotchCustomizerWindow(QWidget):
 
         self.hotkey_status_lbl = QLabel("")
         self.hotkey_status_lbl.setStyleSheet(
-            "background: transparent; border: none; color: #94A3B8; "
+            "background: transparent; border: none; color: #D4D4D4; "
             "font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
             "font-size: 10.5px; font-weight: 600;"
         )
@@ -852,13 +888,7 @@ class NotchCustomizerWindow(QWidget):
         trig_row.addWidget(self.hud_popup_btn, stretch=1)
         trig_lay.addLayout(trig_row)
 
-        delay_lbl = QLabel("Auto-Collapse After Cursor Leaves:")
-        delay_lbl.setStyleSheet(
-            "background: transparent; border: none; color: #CBD5E1; "
-            "font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
-            "font-size: 10.5px; font-weight: 600;"
-        )
-        trig_lay.addWidget(delay_lbl)
+        trig_lay.addWidget(self._make_field_label("Auto-Collapse After Cursor Leaves:"))
 
         delay_row = QHBoxLayout()
         delay_row.setSpacing(6)
@@ -876,6 +906,7 @@ class NotchCustomizerWindow(QWidget):
 
     def _build_system_page(self):
         page = QWidget()
+        self._set_black_surface(page)
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 2, 0, 2)
         lay.setSpacing(10)
@@ -898,13 +929,7 @@ class NotchCustomizerWindow(QWidget):
         top_clip.addWidget(self.clip_clear_btn, stretch=1)
         clip_lay.addLayout(top_clip)
 
-        lim_lbl = QLabel("Max Saved Clips:")
-        lim_lbl.setStyleSheet(
-            "background: transparent; border: none; color: #CBD5E1; "
-            "font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
-            "font-size: 10.5px; font-weight: 600;"
-        )
-        clip_lay.addWidget(lim_lbl)
+        clip_lay.addWidget(self._make_field_label("Max Saved Clips:"))
         lim_row = QHBoxLayout()
         lim_row.setSpacing(6)
         for val, lbl in _CLIP_LIMIT_OPTIONS:
@@ -916,13 +941,7 @@ class NotchCustomizerWindow(QWidget):
             self._clip_limit_buttons[val] = b
         clip_lay.addLayout(lim_row)
 
-        age_lbl = QLabel("Auto-Delete Unpinned Older Than:")
-        age_lbl.setStyleSheet(
-            "background: transparent; border: none; color: #CBD5E1; "
-            "font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
-            "font-size: 10.5px; font-weight: 600;"
-        )
-        clip_lay.addWidget(age_lbl)
+        clip_lay.addWidget(self._make_field_label("Auto-Delete Unpinned Older Than:"))
         age_row = QHBoxLayout()
         age_row.setSpacing(6)
         for val, lbl in _CLIP_AGE_OPTIONS:
@@ -959,13 +978,7 @@ class NotchCustomizerWindow(QWidget):
         self._style_choice_btn(chk_upd_btn, False)
         sys_lay.addWidget(chk_upd_btn)
 
-        focus_lbl = QLabel("Default Focus Timer Duration:")
-        focus_lbl.setStyleSheet(
-            "background: transparent; border: none; color: #CBD5E1; "
-            "font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
-            "font-size: 10.5px; font-weight: 600;"
-        )
-        sys_lay.addWidget(focus_lbl)
+        sys_lay.addWidget(self._make_field_label("Default Focus Timer Duration:"))
         focus_row = QHBoxLayout()
         focus_row.setSpacing(6)
         for val, lbl in _FOCUS_PRESET_OPTIONS:
@@ -1039,16 +1052,16 @@ class NotchCustomizerWindow(QWidget):
         for k, title, _tip in _PILL_MODULE_ITEMS:
             on = s.get(k, "1") == "1"
             btn = self._pill_buttons[k]
-            want_txt = f"{title}: {'On' if on else 'Off'}"
+            want_txt = f"●  {title}: On" if on else f"{title}: Off"
             if btn.text() != want_txt:
                 btn.setText(want_txt)
-            self._style_choice_btn(btn, on)
+            self._style_toggle_btn(btn, on)
 
         is_24h = s.get("clock_24h", "1") == "1"
         want_clk = f"Clock: {'24-Hour' if is_24h else '12-Hour'}"
         if self.clock_fmt_btn.text() != want_clk:
             self.clock_fmt_btn.setText(want_clk)
-        self._style_choice_btn(self.clock_fmt_btn, True)
+        self._style_toggle_btn(self.clock_fmt_btn, True)
 
         focus_min = s.get("timer_focus_min", "25")
         for val, fb in self._focus_preset_buttons.items():
@@ -1074,20 +1087,20 @@ class NotchCustomizerWindow(QWidget):
         self.hotkey_status_lbl.setText(f"Active shortcut: {_format_hotkey_label(hk)}")
 
         hover_on = s.get("open_on_hover", "1") == "1"
-        self.hover_open_btn.setText(f"Open on Hover: {'On' if hover_on else 'Click Only'}")
-        self._style_choice_btn(self.hover_open_btn, hover_on)
+        self.hover_open_btn.setText(f"{'●  ' if hover_on else ''}Open on Hover: {'On' if hover_on else 'Click Only'}")
+        self._style_toggle_btn(self.hover_open_btn, hover_on)
 
         hud_on = s.get("hud_popups_enabled", "1") == "1"
-        self.hud_popup_btn.setText(f"Hardware HUD Popups: {'On' if hud_on else 'Off'}")
-        self._style_choice_btn(self.hud_popup_btn, hud_on)
+        self.hud_popup_btn.setText(f"{'●  ' if hud_on else ''}Hardware HUD Popups: {'On' if hud_on else 'Off'}")
+        self._style_toggle_btn(self.hud_popup_btn, hud_on)
 
         delay_val = s.get("auto_collapse_ms", "180")
         for val, b in self._collapse_buttons.items():
             self._style_choice_btn(b, val == delay_val)
 
         clip_paused = s.get("clipboard_paused", "0") == "1"
-        self.clip_capture_btn.setText(f"Capture: {'Paused' if clip_paused else 'Active'}")
-        self._style_choice_btn(self.clip_capture_btn, not clip_paused)
+        self.clip_capture_btn.setText(f"{'●  ' if not clip_paused else ''}Capture: {'Paused' if clip_paused else 'Active'}")
+        self._style_toggle_btn(self.clip_capture_btn, not clip_paused)
 
         max_clips = s.get("max_clipboard_items", "50")
         for val, b in self._clip_limit_buttons.items():
@@ -1100,12 +1113,12 @@ class NotchCustomizerWindow(QWidget):
         if refresh_startup or self._startup_cached is None:
             self._startup_cached = startup_service.is_startup_enabled()
         startup_on = bool(self._startup_cached)
-        self.startup_btn.setText(f"Windows Startup: {'On' if startup_on else 'Off'}")
-        self._style_choice_btn(self.startup_btn, startup_on)
+        self.startup_btn.setText(f"{'●  ' if startup_on else ''}Windows Startup: {'On' if startup_on else 'Off'}")
+        self._style_toggle_btn(self.startup_btn, startup_on)
 
         auto_upd = s.get("auto_update_check", "1") == "1"
-        self.auto_upd_btn.setText(f"Auto-Check Updates: {'On' if auto_upd else 'Off'}")
-        self._style_choice_btn(self.auto_upd_btn, auto_upd)
+        self.auto_upd_btn.setText(f"{'●  ' if auto_upd else ''}Auto-Check Updates: {'On' if auto_upd else 'Off'}")
+        self._style_toggle_btn(self.auto_upd_btn, auto_upd)
 
     def sync_from_db(self, refresh_startup=True):
         self._settings_cache = db.get_all_settings()
@@ -1188,10 +1201,11 @@ class NotchCustomizerWindow(QWidget):
         self._db_flush_timer.start()
 
     def _on_hotkey_hint(self, msg, is_error):
-        color = "#FCA5A5" if is_error else "#7DD3FC"
+        color = "#FFFFFF" if is_error else "#D4D4D4"
+        weight = "700" if is_error else "600"
         self.hotkey_status_lbl.setStyleSheet(
             f"background: transparent; border: none; color: {color}; "
-            "font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10.5px; font-weight: 600;"
+            f"font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; font-size: 10.5px; font-weight: {weight};"
         )
         self.hotkey_status_lbl.setText(msg)
 
@@ -1291,7 +1305,7 @@ class NotchCustomizerWindow(QWidget):
         self._fade_timer.stop()
         self.setWindowOpacity(0.0)
         self.show()
-        self._dwm_rounded = apply_dwm_rounded_card(self, border_colorref=0x00F8BD38)
+        self._dwm_rounded = apply_dwm_rounded_card(self, border_colorref=0x00666666)
         self.raise_()
         self.activateWindow()
         self._fade_start = time.perf_counter()
@@ -1322,21 +1336,12 @@ class NotchCustomizerWindow(QWidget):
         pix.setDevicePixelRatio(dpr)
 
         p = QPainter(pix)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        bg = QLinearGradient(0, 0, 0, float(self.height()))
-        bg.setColorAt(0.0, QColor(16, 26, 48))
-        bg.setColorAt(0.55, QColor(11, 18, 34))
-        bg.setColorAt(1.0, QColor(8, 13, 25))
-        p.fillRect(self.rect(), bg)
-
-        sheen = QLinearGradient(0, 0, 0, 68)
-        sheen.setColorAt(0.0, QColor(125, 211, 252, 34))
-        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillRect(0, 0, self.width(), 68, sheen)
+        p.fillRect(self.rect(), QColor(0, 0, 0))
 
         if not self._dwm_rounded:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor(56, 189, 248, 150), 2.0))
+            p.setPen(QPen(QColor(255, 255, 255, 110), 1.5))
             p.drawRect(self.rect().adjusted(1, 1, -1, -1))
         p.end()
         self._bg_cache = pix

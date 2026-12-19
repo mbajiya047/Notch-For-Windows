@@ -1,7 +1,7 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "de6604bd9c418d736b662a566130bbfc347415bffbc6b1be5bfac5f21e2da797",
-  "notes": "144Hz sub-pixel float animations, native Win11 DWM Customizer compositing & GPU drag, 144Hz sliders, tab slides & momentum scrolling"
+  "sha256": "b6c8ed71bab9941cdfb4386c2980000c8c52f574520b68d28777f7e54ebac53f",
+  "notes": "Pure Black & White Customizer Studio theme with 144Hz DWM compositing, sliders & tab transitions"
 }
