@@ -50,13 +50,21 @@ DEFAULT_SETTINGS = {
 }
 
 def get_connection():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=5.0)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA synchronous=NORMAL;")
+    except Exception:
+        pass
     return conn
 
 def init_db():
     conn = get_connection()
     c = conn.cursor()
+    try:
+        c.execute("PRAGMA journal_mode=WAL;")
+    except Exception:
+        pass
 
     # Settings table
     c.execute("""
@@ -99,6 +107,18 @@ def set_setting(key, value):
     conn = get_connection()
     c = conn.cursor()
     c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(value)))
+    conn.commit()
+    conn.close()
+
+
+def set_settings_bulk(items):
+    """Persists multiple (key, value) pairs in one SQLite transaction."""
+    pairs = [(str(k), str(v)) for k, v in items]
+    if not pairs:
+        return
+    conn = get_connection()
+    c = conn.cursor()
+    c.executemany("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", pairs)
     conn.commit()
     conn.close()
 

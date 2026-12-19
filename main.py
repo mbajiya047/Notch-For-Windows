@@ -5254,6 +5254,7 @@ class DynamicNotchApp:
     def quit_app(self):
         if getattr(self, "customizer_win", None) is not None:
             try:
+                self.customizer_win._allow_immediate_close = True
                 self.customizer_win.close()
                 self.customizer_win.deleteLater()
             except Exception:

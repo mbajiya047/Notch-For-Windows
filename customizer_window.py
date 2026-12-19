@@ -3,8 +3,8 @@ import os
 import sys
 import time
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPoint, QPointF, QRectF
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QBrush, QPen, QLinearGradient, QPixmap, QIcon, QCursor
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPoint, QPointF, QRectF, QSize
+from PyQt6.QtGui import QColor, QPainter, QPainterPath, QBrush, QPen, QLinearGradient, QPixmap, QIcon, QCursor, QFont, QPalette
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout,
     QGridLayout, QStackedWidget, QFrame
@@ -82,7 +82,224 @@ def _make_swatch_icon(hex1, hex2):
     return QIcon(pix)
 
 
-class HotkeyRecorderButton(QPushButton):
+def _lerp_color(c0, c1, t):
+    clamped = 0.0 if t <= 0.0 else (1.0 if t >= 1.0 else t)
+    return QColor(
+        int(round(c0.red() + (c1.red() - c0.red()) * clamped)),
+        int(round(c0.green() + (c1.green() - c0.green()) * clamped)),
+        int(round(c0.blue() + (c1.blue() - c0.blue()) * clamped)),
+        int(round(c0.alpha() + (c1.alpha() - c0.alpha()) * clamped)),
+    )
+
+
+class AppleStudioButton(QPushButton):
+    """144Hz vector-animated monochrome button with smooth hover, active morph & tactile spring."""
+
+    def __init__(self, text="", parent=None, kind="choice", align_left=False, font_px=11, radius=11.0):
+        super().__init__(text, parent)
+        self._kind = kind
+        self._align_left = bool(align_left)
+        self._font_px = int(round(font_px))
+        self._radius = float(radius)
+
+        self._hovered = False
+        self._pressed = False
+        self._active = False
+        self._hover_t = 0.0
+        self._active_t = 0.0
+        self._press_t = 0.0
+        self._last_ts = time.perf_counter()
+
+        self.setMouseTracking(True)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._anim_timer.timeout.connect(self._tick_anim)
+
+    def set_active(self, active, immediate=False):
+        want = bool(active)
+        self._active = want
+        target = 1.0 if want else 0.0
+        if immediate or not self.isVisible():
+            self._active_t = target
+            self.update()
+        else:
+            self._ensure_anim()
+
+    def set_align_left(self, align_left):
+        want = bool(align_left)
+        if self._align_left != want:
+            self._align_left = want
+            self.update()
+
+    def _ensure_anim(self):
+        if not self._anim_timer.isActive():
+            self._last_ts = time.perf_counter()
+            self._anim_timer.setInterval(detect_display_frame_ms(self))
+            self._anim_timer.start()
+
+    def _tick_anim(self):
+        now = time.perf_counter()
+        dt = max(0.001, min(0.05, now - self._last_ts))
+        self._last_ts = now
+
+        ht = 1.0 if self._hovered else 0.0
+        at = 1.0 if self._active else 0.0
+        pt = 1.0 if self._pressed else 0.0
+
+        ah = 1.0 - math.exp(-dt * 22.0)
+        aa = 1.0 - math.exp(-dt * 19.0)
+        ap = 1.0 - math.exp(-dt * 34.0)
+
+        self._hover_t += (ht - self._hover_t) * ah
+        self._active_t += (at - self._active_t) * aa
+        self._press_t += (pt - self._press_t) * ap
+
+        done = True
+        for cur, tgt in ((self._hover_t, ht), (self._active_t, at), (self._press_t, pt)):
+            if abs(cur - tgt) > 0.004:
+                done = False
+                break
+        if done:
+            self._hover_t = ht
+            self._active_t = at
+            self._press_t = pt
+            self._anim_timer.stop()
+        self.update()
+
+    def enterEvent(self, e):
+        self._hovered = True
+        self._ensure_anim()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._hovered = False
+        self._pressed = False
+        self._ensure_anim()
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._pressed = True
+            self._ensure_anim()
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._pressed:
+            self._pressed = False
+            self._ensure_anim()
+        super().mouseReleaseEvent(e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = float(self.width())
+        h = float(self.height())
+        ht = self._hover_t
+        at = self._active_t
+        pt = self._press_t
+
+        if pt > 0.002:
+            s = 1.0 - 0.022 * pt
+            p.translate(w * 0.5, h * 0.5)
+            p.scale(s, s)
+            p.translate(-w * 0.5, -h * 0.5)
+
+        if self._kind == "toggle":
+            bg = _lerp_color(_lerp_color(QColor(8, 8, 8), QColor(22, 22, 22), ht), _lerp_color(QColor(20, 20, 20), QColor(34, 34, 34), ht), at)
+            border_c = _lerp_color(_lerp_color(QColor(255, 255, 255, 42), QColor(255, 255, 255, 145), ht), QColor(255, 255, 255, 255), at)
+            border_w = 1.0 + 0.5 * at
+            text_c = _lerp_color(_lerp_color(QColor(181, 181, 181), QColor(255, 255, 255), ht), QColor(255, 255, 255), at)
+            bold = at >= 0.45
+        elif self._kind == "primary":
+            bg = _lerp_color(QColor(255, 255, 255), QColor(232, 232, 232), ht)
+            border_c = QColor(255, 255, 255)
+            border_w = 1.0 + 0.45 * ht
+            text_c = QColor(0, 0, 0)
+            bold = True
+        elif self._kind == "subtle":
+            bg = _lerp_color(QColor(17, 17, 17), QColor(38, 38, 38), ht)
+            border_c = _lerp_color(QColor(255, 255, 255, 80), QColor(255, 255, 255, 255), ht)
+            border_w = 1.0 + 0.25 * ht
+            text_c = QColor(255, 255, 255)
+            bold = False
+        elif self._kind == "close":
+            bg = _lerp_color(QColor(17, 17, 17), QColor(255, 255, 255), ht)
+            border_c = _lerp_color(QColor(255, 255, 255, 85), QColor(255, 255, 255, 255), ht)
+            border_w = 1.0 + 0.25 * ht
+            text_c = _lerp_color(QColor(255, 255, 255), QColor(0, 0, 0), ht)
+            bold = True
+        elif self._kind == "hotkey":
+            bg = _lerp_color(_lerp_color(QColor(13, 13, 13), QColor(30, 30, 30), ht), QColor(255, 255, 255), at)
+            border_c = _lerp_color(_lerp_color(QColor(255, 255, 255, 95), QColor(255, 255, 255, 255), ht), QColor(255, 255, 255, 255), at)
+            border_w = 1.0 + 0.5 * at
+            text_c = _lerp_color(QColor(255, 255, 255), QColor(0, 0, 0), at)
+            bold = True
+        else:  # "choice"
+            bg = _lerp_color(_lerp_color(QColor(15, 15, 15), QColor(31, 31, 31), ht), _lerp_color(QColor(255, 255, 255), QColor(234, 234, 234), ht), at)
+            border_c = _lerp_color(_lerp_color(QColor(255, 255, 255, 58), QColor(255, 255, 255, 240), ht), QColor(255, 255, 255, 255), at)
+            border_w = 1.0 + 0.45 * max(at, ht)
+            text_c = _lerp_color(QColor(255, 255, 255), QColor(0, 0, 0), at)
+            bold = at >= 0.45
+
+        if pt > 0.01 and at > 0.5:
+            bg = _lerp_color(bg, QColor(210, 210, 210), pt * 0.45)
+
+        inset = border_w * 0.5
+        rect = QRectF(inset, inset, w - border_w, h - border_w)
+        p.setBrush(bg)
+        p.setPen(QPen(border_c, border_w))
+        p.drawRoundedRect(rect, self._radius, self._radius)
+
+        family = "Segoe UI Variable Display" if self._kind in ("primary", "hotkey", "close") else "Segoe UI Variable Text"
+        font = QFont(family)
+        font.setPixelSize(self._font_px)
+        font.setWeight(QFont.Weight.Bold if bold else QFont.Weight.DemiBold)
+        p.setFont(font)
+        p.setPen(text_c)
+
+        txt = self.text()
+        if self._kind == "toggle":
+            tw = float(p.fontMetrics().horizontalAdvance(txt))
+            total_w = 14.0 + tw
+            x0 = (w - total_w) * 0.5
+            dot_cx = x0 + 4.0
+            dot_cy = h * 0.5
+            if at > 0.02:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 255, 255, int(65 * at)))
+                p.drawEllipse(QPointF(dot_cx, dot_cy), 6.0, 6.0)
+            p.setPen(QPen(_lerp_color(QColor(150, 150, 150), QColor(255, 255, 255), at), 1.2))
+            p.setBrush(QColor(255, 255, 255, int(255 * at)))
+            p.drawEllipse(QPointF(dot_cx, dot_cy), 2.8 + 0.5 * at, 2.8 + 0.5 * at)
+            p.setPen(text_c)
+            p.drawText(QRectF(x0 + 13.0, 0.0, tw + 4.0, h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, txt)
+            return
+
+        icon = self.icon()
+        has_icon = not icon.isNull()
+        if self._align_left:
+            x_cur = 11.0
+            if has_icon:
+                pix = icon.pixmap(QSize(16, 16))
+                p.drawPixmap(int(x_cur), int((h - 16.0) * 0.5), pix)
+                x_cur += 22.0
+            p.drawText(QRectF(x_cur, 0.0, max(10.0, w - x_cur - 10.0), h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, txt)
+        else:
+            if has_icon:
+                tw = float(p.fontMetrics().horizontalAdvance(txt))
+                pix = icon.pixmap(QSize(16, 16))
+                x0 = (w - (20.0 + tw)) * 0.5
+                p.drawPixmap(int(x0), int((h - 16.0) * 0.5), pix)
+                p.drawText(QRectF(x0 + 20.0, 0.0, tw + 4.0, h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, txt)
+            else:
+                ty = -0.5 if self._kind == "close" else 0.0
+                p.drawText(QRectF(0.0, ty, w, h), Qt.AlignmentFlag.AlignCenter, txt)
+
+
+class HotkeyRecorderButton(AppleStudioButton):
     """Interactive shortcut capture button rejecting bare single keys without modifiers."""
 
     hotkey_captured = pyqtSignal(str)
@@ -112,11 +329,10 @@ class HotkeyRecorderButton(QPushButton):
     }
 
     def __init__(self, initial_hotkey="ctrl+space", parent=None):
-        super().__init__(parent)
+        super().__init__("", parent, kind="hotkey", font_px=12, radius=12.0)
         self._listening = False
         self._hotkey = initial_hotkey or "ctrl+space"
         self.setFixedHeight(34)
-        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.clicked.connect(self.start_listening)
         self._refresh_visuals()
 
@@ -144,27 +360,9 @@ class HotkeyRecorderButton(QPushButton):
     def _refresh_visuals(self):
         if self._listening:
             self.setText("Listening... Press keys")
-            self.setStyleSheet("""
-                QPushButton {
-                    background: #FFFFFF; color: #000000;
-                    border: 1.5px solid #FFFFFF; border-radius: 12px;
-                    font-family: 'Segoe UI Variable Display', -apple-system, sans-serif;
-                    font-size: 11.5px; font-weight: 700; padding: 0 12px;
-                }
-            """)
         else:
             self.setText(f"Shortcut:  {_format_hotkey_label(self._hotkey)}")
-            self.setStyleSheet("""
-                QPushButton {
-                    background: #0D0D0D; color: #FFFFFF;
-                    border: 1px solid rgba(255, 255, 255, 95); border-radius: 12px;
-                    font-family: 'Segoe UI Variable Display', -apple-system, sans-serif;
-                    font-size: 11.5px; font-weight: 700; padding: 0 12px;
-                }
-                QPushButton:hover {
-                    background: #1E1E1E; color: #FFFFFF; border: 1px solid #FFFFFF;
-                }
-            """)
+        self.set_active(self._listening, immediate=not self.isVisible())
 
     @classmethod
     def _qt_key_to_name(cls, key):
@@ -237,6 +435,8 @@ class AppleStudioSlider(QWidget):
         self._target_ratio = 0.0
         self._down = False
         self._hovered = False
+        self._hover_t = 0.0
+        self._down_t = 0.0
         self._last_ts = time.perf_counter()
         self.setFixedHeight(22)
         self.setMouseTracking(True)
@@ -291,12 +491,28 @@ class AppleStudioSlider(QWidget):
         dt = max(0.001, min(0.05, now - self._last_ts))
         self._last_ts = now
         alpha = 1.0 - math.exp(-dt * (38.0 if self._down else 24.0))
+        ah = 1.0 - math.exp(-dt * 22.0)
+        ad = 1.0 - math.exp(-dt * 30.0)
+
         diff = self._target_ratio - self._vis_ratio
-        if abs(diff) < 0.0015:
+        ht = 1.0 if self._hovered else 0.0
+        dt_t = 1.0 if self._down else 0.0
+        self._hover_t += (ht - self._hover_t) * ah
+        self._down_t += (dt_t - self._down_t) * ad
+
+        done_pos = abs(diff) < 0.0012
+        done_ht = abs(ht - self._hover_t) < 0.004
+        done_dt = abs(dt_t - self._down_t) < 0.004
+        if done_pos:
             self._vis_ratio = self._target_ratio
-            self._ease_timer.stop()
         else:
             self._vis_ratio += diff * alpha
+        if done_ht:
+            self._hover_t = ht
+        if done_dt:
+            self._down_t = dt_t
+        if done_pos and done_ht and done_dt:
+            self._ease_timer.stop()
         self.update()
 
     def _ratio_and_val_from_x(self, pos_x):
@@ -308,13 +524,23 @@ class AppleStudioSlider(QWidget):
 
     def enterEvent(self, e):
         self._hovered = True
-        self.update()
+        self._start_ease()
         super().enterEvent(e)
 
     def leaveEvent(self, e):
         self._hovered = False
-        self.update()
+        self._start_ease()
         super().leaveEvent(e)
+
+    def wheelEvent(self, event):
+        dy = event.angleDelta().y()
+        if dy != 0:
+            delta = self._step if dy > 0 else -self._step
+            self.setValue(self._value + delta)
+            self.sliderReleased.emit()
+            event.accept()
+            return
+        super().wheelEvent(event)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -370,18 +596,176 @@ class AppleStudioSlider(QWidget):
             p.drawRoundedRect(QRectF(pad, cy - 3.0, fill_w, 6.0), 3.0, 3.0)
 
         kx = pad + fill_w
-        if self._hovered or self._down:
-            p.setBrush(QColor(255, 255, 255, 65 if self._down else 42))
-            p.drawEllipse(QPointF(kx, cy), 10.5 if self._down else 9.0, 10.5 if self._down else 9.0)
+        halo_mix = max(self._hover_t * 0.72, self._down_t)
+        if halo_mix > 0.01:
+            p.setBrush(QColor(255, 255, 255, int(68 * halo_mix)))
+            halo_r = 6.5 + 4.2 * halo_mix
+            p.drawEllipse(QPointF(kx, cy), halo_r, halo_r)
 
-        r = 7.6 if self._down else (7.0 if self._hovered else 6.5)
+        r = 6.5 + 0.55 * self._hover_t + 0.65 * self._down_t
         p.setBrush(QColor(255, 255, 255))
         p.setPen(QPen(QColor(0, 0, 0), 2.0))
         p.drawEllipse(QPointF(kx, cy), r, r)
 
 
+class _SlidingTabBar(QWidget):
+    """144Hz segmented tab bar with physically gliding white capsule & color crossfade."""
+
+    tab_clicked = pyqtSignal(int)
+
+    def __init__(self, titles, parent=None):
+        super().__init__(parent)
+        self._titles = list(titles)
+        n = max(1, len(self._titles))
+        self._idx = 0
+        self._pill_pos = 0.0
+        self._hover_idx = -1
+        self._hover_alphas = [0.0] * n
+        self._press_t = 0.0
+        self._pressed_idx = -1
+        self._last_ts = time.perf_counter()
+
+        self.setFixedHeight(36)
+        self.setMouseTracking(True)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+
+        self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.timeout.connect(self._tick)
+
+    def titles(self):
+        return list(self._titles)
+
+    def set_current_index(self, idx, immediate=False):
+        n = len(self._titles)
+        safe = max(0, min(n - 1, int(idx)))
+        self._idx = safe
+        if immediate or not self.isVisible():
+            self._pill_pos = float(safe)
+            self.update()
+        else:
+            self._ensure_timer()
+
+    def _ensure_timer(self):
+        if not self._timer.isActive():
+            self._last_ts = time.perf_counter()
+            self._timer.setInterval(detect_display_frame_ms(self))
+            self._timer.start()
+
+    def _idx_from_x(self, x):
+        n = max(1, len(self._titles))
+        pad = 3.0
+        seg_w = max(1.0, (float(self.width()) - pad * 2.0) / float(n))
+        return max(0, min(n - 1, int((float(x) - pad) / seg_w)))
+
+    def _tick(self):
+        now = time.perf_counter()
+        dt = max(0.001, min(0.05, now - self._last_ts))
+        self._last_ts = now
+
+        ap = 1.0 - math.exp(-dt * 22.0)
+        ah = 1.0 - math.exp(-dt * 20.0)
+        apr = 1.0 - math.exp(-dt * 32.0)
+
+        tgt_pos = float(self._idx)
+        self._pill_pos += (tgt_pos - self._pill_pos) * ap
+        done = abs(tgt_pos - self._pill_pos) < 0.002
+        if done:
+            self._pill_pos = tgt_pos
+
+        pt = 1.0 if self._pressed_idx >= 0 else 0.0
+        self._press_t += (pt - self._press_t) * apr
+        if abs(pt - self._press_t) < 0.004:
+            self._press_t = pt
+        else:
+            done = False
+
+        for i in range(len(self._titles)):
+            ht = 1.0 if (i == self._hover_idx and i != self._idx) else 0.0
+            self._hover_alphas[i] += (ht - self._hover_alphas[i]) * ah
+            if abs(ht - self._hover_alphas[i]) < 0.004:
+                self._hover_alphas[i] = ht
+            else:
+                done = False
+
+        if done:
+            self._timer.stop()
+        self.update()
+
+    def mouseMoveEvent(self, e):
+        idx = self._idx_from_x(e.position().x())
+        if idx != self._hover_idx:
+            self._hover_idx = idx
+            self._ensure_timer()
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        self._hover_idx = -1
+        self._pressed_idx = -1
+        self._ensure_timer()
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            idx = self._idx_from_x(e.position().x())
+            self._pressed_idx = idx
+            self._ensure_timer()
+            if idx != self._idx:
+                self.tab_clicked.emit(idx)
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._pressed_idx >= 0:
+            self._pressed_idx = -1
+            self._ensure_timer()
+        super().mouseReleaseEvent(e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = float(self.width())
+        h = float(self.height())
+        n = max(1, len(self._titles))
+        pad = 3.0
+        seg_w = max(10.0, (w - pad * 2.0) / float(n))
+        pill_h = h - pad * 2.0
+
+        p.setBrush(QColor(10, 10, 10))
+        p.setPen(QPen(QColor(255, 255, 255, 52), 1.0))
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 13.0, 13.0)
+
+        p.setPen(Qt.PenStyle.NoPen)
+        for i in range(n):
+            ha = self._hover_alphas[i]
+            if ha > 0.01:
+                rx = pad + float(i) * seg_w
+                p.setBrush(QColor(255, 255, 255, int(24 * ha)))
+                p.drawRoundedRect(QRectF(rx, pad, seg_w, pill_h), 10.0, 10.0)
+
+        px = pad + self._pill_pos * seg_w
+        pill_rect = QRectF(px, pad, seg_w, pill_h)
+        if self._press_t > 0.01 and self._pressed_idx == self._idx:
+            inset = 1.0 * self._press_t
+            pill_rect = pill_rect.adjusted(inset, inset * 0.6, -inset, -inset * 0.6)
+        p.setBrush(QColor(255, 255, 255))
+        p.drawRoundedRect(pill_rect, 10.0, 10.0)
+
+        font = QFont("Segoe UI Variable Text")
+        font.setPixelSize(11)
+        for i, title in enumerate(self._titles):
+            cover = max(0.0, min(1.0, 1.0 - abs(self._pill_pos - float(i))))
+            font.setWeight(QFont.Weight.Bold if cover >= 0.45 else QFont.Weight.DemiBold)
+            p.setFont(font)
+            p.setPen(_lerp_color(QColor(235, 235, 235), QColor(0, 0, 0), cover))
+            rx = pad + float(i) * seg_w
+            p.drawText(QRectF(rx, 0.0, seg_w, h), Qt.AlignmentFlag.AlignCenter, title)
+
+
 class _SlidingStackedWidget(QStackedWidget):
-    """144Hz snapshot-composited horizontal slide transitions between settings tabs."""
+    """144Hz interruptible parallax-crossfade transitions between settings tabs."""
 
     class _Overlay(QWidget):
         def __init__(self, parent):
@@ -400,17 +784,19 @@ class _SlidingStackedWidget(QStackedWidget):
             p.fillRect(self.rect(), QColor(0, 0, 0))
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             w = float(self.width())
-            offset = self.progress * w * self.direction
-            p.setOpacity(max(0.15, 1.0 - self.progress * 0.7))
-            p.drawPixmap(QPointF(-offset, 0.0), self.pix_old)
-            p.setOpacity(min(1.0, 0.35 + self.progress * 0.65))
-            p.drawPixmap(QPointF((w * self.direction) - offset, 0.0), self.pix_new)
+            glide = min(135.0, w * 0.26)
+            old_shift = self.progress * glide * self.direction
+            new_shift = (1.0 - self.progress) * glide * self.direction
+            p.setOpacity(max(0.0, 1.0 - min(1.0, self.progress * 1.35)))
+            p.drawPixmap(QPointF(-old_shift, 0.0), self.pix_old)
+            p.setOpacity(min(1.0, self.progress * 1.15))
+            p.drawPixmap(QPointF(new_shift, 0.0), self.pix_new)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._overlay = self._Overlay(self)
         self._anim_start = 0.0
-        self._anim_dur = 0.17
+        self._anim_dur = 0.24
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._tick)
@@ -427,12 +813,18 @@ class _SlidingStackedWidget(QStackedWidget):
             self.setCurrentIndex(idx)
             return
 
-        old_w = self.widget(old_idx)
+        if self._timer.isActive() and self._overlay.isVisible():
+            old_pix = self._overlay.grab()
+        else:
+            old_pix = self.widget(old_idx).grab()
+
         new_w = self.widget(idx)
         self._overlay.direction = 1 if idx > old_idx else -1
-        self._overlay.pix_old = old_w.grab()
+        self._overlay.pix_old = old_pix
         self.setCurrentIndex(idx)
         new_w.resize(self.size())
+        if new_w.layout() is not None:
+            new_w.layout().activate()
         self._overlay.pix_new = new_w.grab()
         self._overlay.progress = 0.0
         self._overlay.setGeometry(self.rect())
@@ -444,7 +836,7 @@ class _SlidingStackedWidget(QStackedWidget):
 
     def _tick(self):
         raw = min(1.0, max(0.0, (time.perf_counter() - self._anim_start) / self._anim_dur))
-        self._overlay.progress = 1.0 - pow(1.0 - raw, 3.0)
+        self._overlay.progress = 1.0 - pow(1.0 - raw, 4.0)
         if raw >= 1.0:
             self._timer.stop()
             self._overlay.hide()
@@ -466,7 +858,6 @@ class NotchCustomizerWindow(QWidget):
         self._settings_cache = {}
         self._startup_cached = None
         self._last_screens_sig = None
-        self._tab_buttons = []
         self._theme_buttons = {}
         self._pill_buttons = {}
         self._monitor_buttons = []
@@ -482,11 +873,19 @@ class NotchCustomizerWindow(QWidget):
         self._db_flush_timer.setInterval(140)
         self._db_flush_timer.timeout.connect(self._flush_pending_writes)
 
-        # 144Hz smooth fade-in timer
+        # 144Hz smooth fade-in / fade-out window transitions
         self._fade_start = 0.0
+        self._fade_mode = "in"
+        self._allow_immediate_close = False
         self._fade_timer = QTimer(self)
         self._fade_timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self._fade_timer.timeout.connect(self._tick_fade_in)
+        self._fade_timer.timeout.connect(self._tick_fade)
+
+        # 144Hz footer status highlight pulse (palette-based, zero QSS reparse)
+        self._status_flash_start = 0.0
+        self._status_timer = QTimer(self)
+        self._status_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._status_timer.timeout.connect(self._tick_status_pulse)
 
         self.setWindowTitle("DynamicNotch Customizer Studio")
         if app_icon is not None:
@@ -566,64 +965,14 @@ class NotchCustomizerWindow(QWidget):
 
     @staticmethod
     def _style_choice_btn(btn, active, align_left=False):
-        state_key = (bool(active), bool(align_left))
-        if btn.property("_dn_btn_state") == state_key:
-            return
-        btn.setProperty("_dn_btn_state", state_key)
-        align_css = "text-align: left; padding: 0 11px;" if align_left else "padding: 0 10px;"
-        if active:
-            btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: #FFFFFF; color: #000000;
-                    border: 1px solid #FFFFFF; border-radius: 11px;
-                    font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
-                    font-size: 11px; font-weight: 700; {align_css}
-                }}
-                QPushButton:hover {{ background: #EAEAEA; border: 1.5px solid #FFFFFF; }}
-            """)
-        else:
-            btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: #0F0F0F; color: #FFFFFF;
-                    border: 1px solid rgba(255, 255, 255, 58); border-radius: 11px;
-                    font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
-                    font-size: 11px; font-weight: 600; {align_css}
-                }}
-                QPushButton:hover {{
-                    background: #1F1F1F; color: #FFFFFF;
-                    border: 1px solid #FFFFFF;
-                }}
-            """)
+        if isinstance(btn, AppleStudioButton):
+            btn.set_align_left(align_left)
+            btn.set_active(active, immediate=not btn.isVisible())
 
     @staticmethod
     def _style_toggle_btn(btn, on):
-        state_key = ("toggle", bool(on))
-        if btn.property("_dn_btn_state") == state_key:
-            return
-        btn.setProperty("_dn_btn_state", state_key)
-        if on:
-            btn.setStyleSheet("""
-                QPushButton {
-                    background: #141414; color: #FFFFFF;
-                    border: 1.5px solid #FFFFFF; border-radius: 11px;
-                    font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
-                    font-size: 11px; font-weight: 700; padding: 0 10px;
-                }
-                QPushButton:hover { background: #222222; border: 1.5px solid #FFFFFF; }
-            """)
-        else:
-            btn.setStyleSheet("""
-                QPushButton {
-                    background: #080808; color: #B5B5B5;
-                    border: 1px solid rgba(255, 255, 255, 42); border-radius: 11px;
-                    font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
-                    font-size: 11px; font-weight: 600; padding: 0 10px;
-                }
-                QPushButton:hover {
-                    background: #161616; color: #FFFFFF;
-                    border: 1px solid rgba(255, 255, 255, 130);
-                }
-            """)
+        if isinstance(btn, AppleStudioButton):
+            btn.set_active(on, immediate=not btn.isVisible())
 
     # ------------------------------------------
     # Window UI Layout
@@ -640,11 +989,13 @@ class NotchCustomizerWindow(QWidget):
         title_col = QVBoxLayout()
         title_col.setSpacing(1)
         app_title = QLabel("DynamicNotch Customizer")
+        app_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         app_title.setStyleSheet(
             "color: #FFFFFF; font-family: 'Segoe UI Variable Display', -apple-system, sans-serif; "
             "font-size: 16px; font-weight: 700;"
         )
         app_sub = QLabel(f"Live Personalization Studio  •  v{APP_VERSION}")
+        app_sub.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         app_sub.setStyleSheet(
             "color: #D4D4D4; font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
             "font-size: 11px; font-weight: 600;"
@@ -655,6 +1006,7 @@ class NotchCustomizerWindow(QWidget):
 
         live_badge = QLabel("● Live Sync")
         live_badge.setFixedHeight(24)
+        live_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         live_badge.setStyleSheet("""
             background: #111111; color: #FFFFFF;
             border: 1px solid rgba(255, 255, 255, 115); border-radius: 12px;
@@ -663,35 +1015,18 @@ class NotchCustomizerWindow(QWidget):
         """)
         title_bar.addWidget(live_badge)
 
-        close_x = QPushButton("×")
+        close_x = AppleStudioButton("×", kind="close", font_px=15, radius=14.0)
         close_x.setFixedSize(28, 28)
-        close_x.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         close_x.clicked.connect(self.close)
-        close_x.setStyleSheet("""
-            QPushButton {
-                background: #111111; color: #FFFFFF;
-                border: 1px solid rgba(255, 255, 255, 85); border-radius: 14px;
-                font-size: 15px; font-weight: 700;
-            }
-            QPushButton:hover { background: #FFFFFF; color: #000000; border-color: #FFFFFF; }
-        """)
         title_bar.addWidget(close_x)
         root.addLayout(title_bar)
 
-        # Navigation Tabs
-        nav_row = QHBoxLayout()
-        nav_row.setSpacing(6)
-        tabs = ["Appearance && Pill", "Display && Controls", "Clipboard && App"]
-        for idx, text in enumerate(tabs):
-            tb = QPushButton(text)
-            tb.setFixedHeight(32)
-            tb.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            tb.clicked.connect(lambda _checked=False, i=idx: self._switch_tab(i))
-            nav_row.addWidget(tb, stretch=1)
-            self._tab_buttons.append(tb)
-        root.addLayout(nav_row)
+        # Gliding 144Hz Navigation Tab Bar
+        self.tab_bar = _SlidingTabBar(["Appearance & Pill", "Display & Controls", "Clipboard & App"])
+        self.tab_bar.tab_clicked.connect(self._switch_tab)
+        root.addWidget(self.tab_bar)
 
-        # Page Stack with 144Hz slide transition
+        # Page Stack with 144Hz parallax crossfade
         self.stack = _SlidingStackedWidget()
         self.stack.addWidget(self._build_appearance_page())
         self.stack.addWidget(self._build_behavior_page())
@@ -703,40 +1038,22 @@ class NotchCustomizerWindow(QWidget):
         footer.setSpacing(8)
         self.footer_status = QLabel("All changes save automatically & apply live")
         self.footer_status.setStyleSheet(
-            "color: #D4D4D4; font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
+            "font-family: 'Segoe UI Variable Text', -apple-system, sans-serif; "
             "font-size: 11px; font-weight: 600;"
         )
+        self._apply_footer_shade(212)
         footer.addWidget(self.footer_status, stretch=1)
 
-        reset_btn = QPushButton("Reset Defaults")
+        reset_btn = AppleStudioButton("Reset Defaults", kind="subtle", font_px=11, radius=11.0)
         reset_btn.setFixedHeight(32)
-        reset_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        reset_btn.setFixedWidth(106)
         reset_btn.clicked.connect(self._on_reset_defaults)
-        reset_btn.setStyleSheet("""
-            QPushButton {
-                background: #111111; color: #FFFFFF;
-                border: 1px solid rgba(255, 255, 255, 80); border-radius: 11px;
-                font-family: 'Segoe UI Variable Text', -apple-system, sans-serif;
-                font-size: 11px; font-weight: 600; padding: 0 12px;
-            }
-            QPushButton:hover { background: #262626; color: #FFFFFF; border-color: #FFFFFF; }
-        """)
         footer.addWidget(reset_btn)
 
-        done_btn = QPushButton("Done")
+        done_btn = AppleStudioButton("Done", kind="primary", font_px=12, radius=11.0)
         done_btn.setFixedHeight(32)
         done_btn.setMinimumWidth(88)
-        done_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         done_btn.clicked.connect(self.close)
-        done_btn.setStyleSheet("""
-            QPushButton {
-                background: #FFFFFF; color: #000000;
-                border: 1px solid #FFFFFF; border-radius: 11px;
-                font-family: 'Segoe UI Variable Display', -apple-system, sans-serif;
-                font-size: 11.5px; font-weight: 700; padding: 0 16px;
-            }
-            QPushButton:hover { background: #E5E5E5; border: 1.5px solid #FFFFFF; }
-        """)
         footer.addWidget(done_btn)
         root.addLayout(footer)
 
@@ -754,10 +1071,9 @@ class NotchCustomizerWindow(QWidget):
         grid = QGridLayout()
         grid.setSpacing(7)
         for i, (key, (label, hex1, hex2, _desc)) in enumerate(NOTCH_THEME_PRESETS.items()):
-            btn = QPushButton(label)
+            btn = AppleStudioButton(label, kind="choice", align_left=True, font_px=11, radius=11.0)
             btn.setFixedHeight(36)
             btn.setIcon(_make_swatch_icon(hex1, hex2))
-            btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             btn.clicked.connect(lambda _c=False, k=key: self._set_theme(k))
             grid.addWidget(btn, i // 2, i % 2)
             self._theme_buttons[key] = btn
@@ -792,18 +1108,16 @@ class NotchCustomizerWindow(QWidget):
         pill_grid = QGridLayout()
         pill_grid.setSpacing(7)
         for i, (key, title, tip) in enumerate(_PILL_MODULE_ITEMS):
-            btn = QPushButton(title)
+            btn = AppleStudioButton(title, kind="toggle", font_px=11, radius=11.0)
             btn.setFixedHeight(34)
             btn.setToolTip(tip)
-            btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             btn.clicked.connect(lambda _c=False, k=key: self._toggle_pill_module(k))
             pill_grid.addWidget(btn, i // 2, i % 2)
             self._pill_buttons[key] = btn
 
-        self.clock_fmt_btn = QPushButton()
+        self.clock_fmt_btn = AppleStudioButton("Clock: 24-Hour", kind="toggle", font_px=11, radius=11.0)
         self.clock_fmt_btn.setFixedHeight(34)
         self.clock_fmt_btn.setToolTip("Switch pill clock between 24-hour and 12-hour format")
-        self.clock_fmt_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.clock_fmt_btn.clicked.connect(self._toggle_clock_format)
         pill_grid.addWidget(self.clock_fmt_btn, 2, 1)
 
@@ -854,11 +1168,10 @@ class NotchCustomizerWindow(QWidget):
         self.hotkey_recorder.capture_hint.connect(self._on_hotkey_hint)
         hk_row.addWidget(self.hotkey_recorder, stretch=1)
 
-        hk_reset = QPushButton("Default (Ctrl+Space)")
+        hk_reset = AppleStudioButton("Default (Ctrl+Space)", kind="subtle", font_px=11, radius=11.0)
         hk_reset.setFixedHeight(34)
-        hk_reset.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        hk_reset.setFixedWidth(138)
         hk_reset.clicked.connect(lambda: self._on_hotkey_captured("ctrl+space"))
-        self._style_choice_btn(hk_reset, False)
         hk_row.addWidget(hk_reset)
         hk_lay.addLayout(hk_row)
 
@@ -875,15 +1188,13 @@ class NotchCustomizerWindow(QWidget):
         trig_card, trig_lay = self._make_card("Interaction & Hardware HUD", "Hover behavior & alerts")
         trig_row = QHBoxLayout()
         trig_row.setSpacing(7)
-        self.hover_open_btn = QPushButton()
+        self.hover_open_btn = AppleStudioButton("", kind="toggle", font_px=11, radius=11.0)
         self.hover_open_btn.setFixedHeight(34)
-        self.hover_open_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.hover_open_btn.clicked.connect(lambda: self._toggle_bool_setting("open_on_hover"))
         trig_row.addWidget(self.hover_open_btn, stretch=1)
 
-        self.hud_popup_btn = QPushButton()
+        self.hud_popup_btn = AppleStudioButton("", kind="toggle", font_px=11, radius=11.0)
         self.hud_popup_btn.setFixedHeight(34)
-        self.hud_popup_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.hud_popup_btn.clicked.connect(lambda: self._toggle_bool_setting("hud_popups_enabled"))
         trig_row.addWidget(self.hud_popup_btn, stretch=1)
         trig_lay.addLayout(trig_row)
@@ -893,9 +1204,8 @@ class NotchCustomizerWindow(QWidget):
         delay_row = QHBoxLayout()
         delay_row.setSpacing(6)
         for ms_val, label in _COLLAPSE_DELAY_OPTIONS:
-            b = QPushButton(label)
+            b = AppleStudioButton(label, kind="choice", font_px=11, radius=11.0)
             b.setFixedHeight(30)
-            b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             b.clicked.connect(lambda _c=False, v=ms_val: self._set_collapse_delay(v))
             delay_row.addWidget(b, stretch=1)
             self._collapse_buttons[ms_val] = b
@@ -915,17 +1225,14 @@ class NotchCustomizerWindow(QWidget):
         clip_card, clip_lay = self._make_card("Clipboard Capture & Retention", "Synced with Clips tab")
         top_clip = QHBoxLayout()
         top_clip.setSpacing(7)
-        self.clip_capture_btn = QPushButton()
+        self.clip_capture_btn = AppleStudioButton("", kind="toggle", font_px=11, radius=11.0)
         self.clip_capture_btn.setFixedHeight(34)
-        self.clip_capture_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.clip_capture_btn.clicked.connect(self._toggle_clipboard_pause)
         top_clip.addWidget(self.clip_capture_btn, stretch=1)
 
-        self.clip_clear_btn = QPushButton("Clear Unpinned Clips")
+        self.clip_clear_btn = AppleStudioButton("Clear Unpinned Clips", kind="subtle", font_px=11, radius=11.0)
         self.clip_clear_btn.setFixedHeight(34)
-        self.clip_clear_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.clip_clear_btn.clicked.connect(self._clear_clips_now)
-        self._style_choice_btn(self.clip_clear_btn, False)
         top_clip.addWidget(self.clip_clear_btn, stretch=1)
         clip_lay.addLayout(top_clip)
 
@@ -933,9 +1240,8 @@ class NotchCustomizerWindow(QWidget):
         lim_row = QHBoxLayout()
         lim_row.setSpacing(6)
         for val, lbl in _CLIP_LIMIT_OPTIONS:
-            b = QPushButton(f"{lbl} items")
+            b = AppleStudioButton(f"{lbl} items", kind="choice", font_px=11, radius=11.0)
             b.setFixedHeight(30)
-            b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             b.clicked.connect(lambda _c=False, v=val: self._set_clip_limit(v))
             lim_row.addWidget(b, stretch=1)
             self._clip_limit_buttons[val] = b
@@ -945,9 +1251,8 @@ class NotchCustomizerWindow(QWidget):
         age_row = QHBoxLayout()
         age_row.setSpacing(6)
         for val, lbl in _CLIP_AGE_OPTIONS:
-            b = QPushButton(lbl)
+            b = AppleStudioButton(lbl, kind="choice", font_px=11, radius=11.0)
             b.setFixedHeight(30)
-            b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             b.clicked.connect(lambda _c=False, v=val: self._set_clip_age(v))
             age_row.addWidget(b, stretch=1)
             self._clip_age_buttons[val] = b
@@ -958,33 +1263,28 @@ class NotchCustomizerWindow(QWidget):
         sys_card, sys_lay = self._make_card("Windows Integration & Updates", f"Build v{APP_VERSION}")
         sys_row = QHBoxLayout()
         sys_row.setSpacing(7)
-        self.startup_btn = QPushButton()
+        self.startup_btn = AppleStudioButton("", kind="toggle", font_px=11, radius=11.0)
         self.startup_btn.setFixedHeight(34)
-        self.startup_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.startup_btn.clicked.connect(self._toggle_startup)
         sys_row.addWidget(self.startup_btn, stretch=1)
 
-        self.auto_upd_btn = QPushButton()
+        self.auto_upd_btn = AppleStudioButton("", kind="toggle", font_px=11, radius=11.0)
         self.auto_upd_btn.setFixedHeight(34)
-        self.auto_upd_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.auto_upd_btn.clicked.connect(self._toggle_auto_update)
         sys_row.addWidget(self.auto_upd_btn, stretch=1)
         sys_lay.addLayout(sys_row)
 
-        chk_upd_btn = QPushButton("Check GitHub for Updates Now")
+        chk_upd_btn = AppleStudioButton("Check GitHub for Updates Now", kind="subtle", font_px=11, radius=11.0)
         chk_upd_btn.setFixedHeight(32)
-        chk_upd_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         chk_upd_btn.clicked.connect(self._open_update_check)
-        self._style_choice_btn(chk_upd_btn, False)
         sys_lay.addWidget(chk_upd_btn)
 
         sys_lay.addWidget(self._make_field_label("Default Focus Timer Duration:"))
         focus_row = QHBoxLayout()
         focus_row.setSpacing(6)
         for val, lbl in _FOCUS_PRESET_OPTIONS:
-            fb = QPushButton(lbl)
+            fb = AppleStudioButton(lbl, kind="choice", font_px=11, radius=11.0)
             fb.setFixedHeight(30)
-            fb.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             fb.clicked.connect(lambda _c=False, v=val: self._set_focus_preset(v))
             focus_row.addWidget(fb, stretch=1)
             self._focus_preset_buttons[val] = fb
@@ -999,8 +1299,7 @@ class NotchCustomizerWindow(QWidget):
     # ------------------------------------------
     def _switch_tab(self, idx):
         self.stack.slide_to(idx)
-        for i, btn in enumerate(self._tab_buttons):
-            self._style_choice_btn(btn, i == idx)
+        self.tab_bar.set_current_index(idx, immediate=not self.isVisible())
 
     def _rebuild_monitor_buttons(self, selected_idx):
         screens = QApplication.screens()
@@ -1026,9 +1325,8 @@ class NotchCustomizerWindow(QWidget):
             geo = scr.geometry()
             tag = "Primary" if scr == primary else f"Display {i + 1}"
             label = f"{i + 1}: {tag} ({geo.width()}×{geo.height()})"
-            b = QPushButton(label)
+            b = AppleStudioButton(label, kind="choice", font_px=11, radius=11.0)
             b.setFixedHeight(32)
-            b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             b.clicked.connect(lambda _c=False, m=i: self._set_monitor(m))
             self._style_choice_btn(b, i == safe_idx)
             self.monitor_host.addWidget(b, i // 2, i % 2)
@@ -1052,7 +1350,7 @@ class NotchCustomizerWindow(QWidget):
         for k, title, _tip in _PILL_MODULE_ITEMS:
             on = s.get(k, "1") == "1"
             btn = self._pill_buttons[k]
-            want_txt = f"●  {title}: On" if on else f"{title}: Off"
+            want_txt = f"{title}: {'On' if on else 'Off'}"
             if btn.text() != want_txt:
                 btn.setText(want_txt)
             self._style_toggle_btn(btn, on)
@@ -1087,11 +1385,11 @@ class NotchCustomizerWindow(QWidget):
         self.hotkey_status_lbl.setText(f"Active shortcut: {_format_hotkey_label(hk)}")
 
         hover_on = s.get("open_on_hover", "1") == "1"
-        self.hover_open_btn.setText(f"{'●  ' if hover_on else ''}Open on Hover: {'On' if hover_on else 'Click Only'}")
+        self.hover_open_btn.setText(f"Open on Hover: {'On' if hover_on else 'Click Only'}")
         self._style_toggle_btn(self.hover_open_btn, hover_on)
 
         hud_on = s.get("hud_popups_enabled", "1") == "1"
-        self.hud_popup_btn.setText(f"{'●  ' if hud_on else ''}Hardware HUD Popups: {'On' if hud_on else 'Off'}")
+        self.hud_popup_btn.setText(f"Hardware HUD Popups: {'On' if hud_on else 'Off'}")
         self._style_toggle_btn(self.hud_popup_btn, hud_on)
 
         delay_val = s.get("auto_collapse_ms", "180")
@@ -1099,7 +1397,7 @@ class NotchCustomizerWindow(QWidget):
             self._style_choice_btn(b, val == delay_val)
 
         clip_paused = s.get("clipboard_paused", "0") == "1"
-        self.clip_capture_btn.setText(f"{'●  ' if not clip_paused else ''}Capture: {'Paused' if clip_paused else 'Active'}")
+        self.clip_capture_btn.setText(f"Capture: {'Paused' if clip_paused else 'Active'}")
         self._style_toggle_btn(self.clip_capture_btn, not clip_paused)
 
         max_clips = s.get("max_clipboard_items", "50")
@@ -1113,11 +1411,11 @@ class NotchCustomizerWindow(QWidget):
         if refresh_startup or self._startup_cached is None:
             self._startup_cached = startup_service.is_startup_enabled()
         startup_on = bool(self._startup_cached)
-        self.startup_btn.setText(f"{'●  ' if startup_on else ''}Windows Startup: {'On' if startup_on else 'Off'}")
+        self.startup_btn.setText(f"Windows Startup: {'On' if startup_on else 'Off'}")
         self._style_toggle_btn(self.startup_btn, startup_on)
 
         auto_upd = s.get("auto_update_check", "1") == "1"
-        self.auto_upd_btn.setText(f"{'●  ' if auto_upd else ''}Auto-Check Updates: {'On' if auto_upd else 'Off'}")
+        self.auto_upd_btn.setText(f"Auto-Check Updates: {'On' if auto_upd else 'Off'}")
         self._style_toggle_btn(self.auto_upd_btn, auto_upd)
 
     def sync_from_db(self, refresh_startup=True):
@@ -1129,19 +1427,47 @@ class NotchCustomizerWindow(QWidget):
             return
         items = list(self._pending_db_writes.items())
         self._pending_db_writes.clear()
-        for k, v in items:
-            db.set_setting(k, v)
+        db.set_settings_bulk(items)
 
     def _commit_setting(self, key, val, msg=None, refresh_clipboard=False):
         sval = str(val)
         self._settings_cache[key] = sval
-        db.set_setting(key, sval)
+        if refresh_clipboard:
+            self._flush_pending_writes()
+            db.set_setting(key, sval)
+        else:
+            self._pending_db_writes[key] = sval
+            self._db_flush_timer.start()
         self._apply_cached_ui(refresh_startup=False)
         self._notify_notch(msg, refresh_clipboard=refresh_clipboard)
 
+    def _apply_footer_shade(self, val):
+        c = max(0, min(255, int(val)))
+        pal = self.footer_status.palette()
+        pal.setColor(QPalette.ColorRole.WindowText, QColor(c, c, c))
+        self.footer_status.setPalette(pal)
+
+    def _set_status(self, msg):
+        if not msg:
+            return
+        self.footer_status.setText(msg)
+        self._apply_footer_shade(255)
+        if self.isVisible():
+            self._status_flash_start = time.perf_counter()
+            if not self._status_timer.isActive():
+                self._status_timer.setInterval(detect_display_frame_ms(self))
+                self._status_timer.start()
+
+    def _tick_status_pulse(self):
+        raw = min(1.0, max(0.0, (time.perf_counter() - self._status_flash_start) / 0.55))
+        eased = 1.0 - pow(1.0 - raw, 3.0)
+        self._apply_footer_shade(255.0 - 43.0 * eased)
+        if raw >= 1.0:
+            self._status_timer.stop()
+
     def _notify_notch(self, msg=None, refresh_clipboard=False):
         if msg:
-            self.footer_status.setText(msg)
+            self._set_status(msg)
         if self.notch is not None:
             if hasattr(self.notch, "apply_user_preferences"):
                 self.notch.apply_user_preferences(settings=dict(self._settings_cache))
@@ -1160,7 +1486,7 @@ class NotchCustomizerWindow(QWidget):
         sval = str(val)
         self._settings_cache["glow_intensity"] = sval
         self.glow_val_lbl.setText(f"{val}%")
-        self.footer_status.setText(f"Glow intensity set to {val}%")
+        self._set_status(f"Glow intensity set to {val}%")
         if self.notch is not None and hasattr(self.notch, "set_live_glow_intensity"):
             self.notch.set_live_glow_intensity(val)
         self._pending_db_writes["glow_intensity"] = sval
@@ -1171,7 +1497,7 @@ class NotchCustomizerWindow(QWidget):
         if cur_on:
             enabled_count = sum(1 for k, _, _ in _PILL_MODULE_ITEMS if self._settings_cache.get(k, "1") == "1")
             if enabled_count <= 1:
-                self.footer_status.setText("Keep at least 1 widget visible on the pill")
+                self._set_status("Keep at least 1 widget visible on the pill")
                 return
         self._commit_setting(key, "0" if cur_on else "1", "Updated collapsed pill layout")
 
@@ -1180,12 +1506,14 @@ class NotchCustomizerWindow(QWidget):
         self._commit_setting("clock_24h", "0" if cur_24h else "1", f"Clock switched to {'12-Hour' if cur_24h else '24-Hour'} format")
 
     def _set_focus_preset(self, mins_str):
-        self._settings_cache["timer_focus_min"] = str(mins_str)
-        db.set_setting("timer_focus_min", str(mins_str))
+        sval = str(mins_str)
+        self._settings_cache["timer_focus_min"] = sval
+        self._pending_db_writes["timer_focus_min"] = sval
+        self._db_flush_timer.start()
         self._apply_cached_ui(refresh_startup=False)
         if self.notch is not None and hasattr(self.notch, "timer_ctrl"):
             self.notch.timer_ctrl.reload_idle_presets()
-        self.footer_status.setText(f"Default Focus timer set to {mins_str} min")
+        self._set_status(f"Default Focus timer set to {mins_str} min")
 
     def _set_monitor(self, idx):
         self._commit_setting("monitor_index", str(idx), f"Moved notch to Display {idx + 1}")
@@ -1194,7 +1522,7 @@ class NotchCustomizerWindow(QWidget):
         sval = str(val)
         self._settings_cache["top_offset_px"] = sval
         self.offset_val_lbl.setText(f"{val} px")
-        self.footer_status.setText(f"Top gap set to {val} px")
+        self._set_status(f"Top gap set to {val} px")
         if self.notch is not None and hasattr(self.notch, "set_live_top_offset"):
             self.notch.set_live_top_offset(val)
         self._pending_db_writes["top_offset_px"] = sval
@@ -1220,7 +1548,7 @@ class NotchCustomizerWindow(QWidget):
             self._settings_cache["hotkey"] = combo
             self._apply_cached_ui(refresh_startup=False)
             self._on_hotkey_hint(f"Saved shortcut: {_format_hotkey_label(combo)}", False)
-            self.footer_status.setText(f"Hotkey updated to {_format_hotkey_label(combo)}")
+            self._set_status(f"Hotkey updated to {_format_hotkey_label(combo)}")
         else:
             self._on_hotkey_hint(f"Could not bind '{_format_hotkey_label(combo)}' — kept previous", True)
 
@@ -1251,7 +1579,7 @@ class NotchCustomizerWindow(QWidget):
         else:
             db.clear_clipboard_history()
         self.clip_clear_btn.setText("Cleared!")
-        self.footer_status.setText("Cleared unpinned clipboard items")
+        self._set_status("Cleared unpinned clipboard items")
         QTimer.singleShot(1100, lambda: self.clip_clear_btn.setText("Clear Unpinned Clips"))
 
     def _toggle_startup(self):
@@ -1271,7 +1599,7 @@ class NotchCustomizerWindow(QWidget):
             self.notch.expand_to_notch(by_hover=False)
             self.notch.switch_island_mode(3)
             self.notch.check_for_updates(silent=False)
-        self.footer_status.setText("Checking GitHub releases in DynamicNotch...")
+        self._set_status("Checking GitHub releases in DynamicNotch...")
 
     def _on_reset_defaults(self):
         self._pending_db_writes.clear()
@@ -1284,12 +1612,19 @@ class NotchCustomizerWindow(QWidget):
         self.sync_from_db(refresh_startup=False)
         self._notify_notch("Restored all settings to factory defaults", refresh_clipboard=True)
 
-    def _tick_fade_in(self):
-        raw = min(1.0, max(0.0, (time.perf_counter() - self._fade_start) / 0.14))
-        eased = 1.0 - pow(1.0 - raw, 3.0)
-        self.setWindowOpacity(eased)
-        if raw >= 1.0:
-            self._fade_timer.stop()
+    def _tick_fade(self):
+        dur = 0.18 if self._fade_mode == "in" else 0.13
+        raw = min(1.0, max(0.0, (time.perf_counter() - self._fade_start) / dur))
+        if self._fade_mode == "in":
+            self.setWindowOpacity(1.0 - pow(1.0 - raw, 4.0))
+            if raw >= 1.0:
+                self._fade_timer.stop()
+        else:
+            self.setWindowOpacity(pow(1.0 - raw, 3.0))
+            if raw >= 1.0:
+                self._fade_timer.stop()
+                self._allow_immediate_close = True
+                super().close()
 
     def show_centered(self):
         self._flush_pending_writes()
@@ -1303,6 +1638,9 @@ class NotchCustomizerWindow(QWidget):
             y = geo.y() + max(48, (geo.height() - self.height()) // 2)
             self.move(x, y)
         self._fade_timer.stop()
+        self._allow_immediate_close = False
+        self._fade_mode = "in"
+        self._ensure_bg_cache()
         self.setWindowOpacity(0.0)
         self.show()
         self._dwm_rounded = apply_dwm_rounded_card(self, border_colorref=0x00666666)
@@ -1313,7 +1651,22 @@ class NotchCustomizerWindow(QWidget):
         self._fade_timer.start()
 
     def closeEvent(self, event):
+        if (
+            not self._allow_immediate_close
+            and not QApplication.closingDown()
+            and self.isVisible()
+            and self.windowOpacity() > 0.05
+        ):
+            event.ignore()
+            if self._fade_mode != "out" or not self._fade_timer.isActive():
+                self._flush_pending_writes()
+                self._fade_mode = "out"
+                self._fade_start = time.perf_counter()
+                self._fade_timer.setInterval(detect_display_frame_ms(self))
+                self._fade_timer.start()
+            return
         self._fade_timer.stop()
+        self._status_timer.stop()
         self._flush_pending_writes()
         super().closeEvent(event)
 
@@ -1321,7 +1674,7 @@ class NotchCustomizerWindow(QWidget):
     # Native DWM Window Dragging & Cached High-DPI Glass Paint
     # ------------------------------------------
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 64:
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 72:
             if start_native_window_drag(self):
                 event.accept()
                 return

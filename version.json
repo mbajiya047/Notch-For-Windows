@@ -1,7 +1,7 @@
 {
-  "version": "1.4.1",
+  "version": "1.4.2",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "b6c8ed71bab9941cdfb4386c2980000c8c52f574520b68d28777f7e54ebac53f",
-  "notes": "Pure Black & White Customizer Studio theme with 144Hz DWM compositing, sliders & tab transitions"
+  "sha256": "10e1d7ab7c351b5609a07ee060caad97c1b9fa5eeaeec998479444cd0ab9f8d3",
+  "notes": "144Hz gliding tab pill, animated vector buttons & sliders, interruptible tab crossfades, smooth fade-in/out & WAL SQLite commits"
 }

@@ -11,6 +11,7 @@ dist/
 
 # User local data and backups (Sensitive / Local Only)
 notch_data.db
+notch_data.db-*
 clip_images/
 notch_backup.json
 *.log
