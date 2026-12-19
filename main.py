@@ -2981,6 +2981,8 @@ class AppleDynamicNotch(QWidget):
         )
         cw, ch = self._collapsed_target_size()
         self.collapsed_view.setFixedSize(cw, ch)
+        if self.collapsed_view.layout() is not None:
+            self.collapsed_view.layout().activate()
         self.collapsed_view.move((self.CANVAS_W - cw) // 2, 0)
         if self.current_state == self.STATE_COLLAPSED:
             if animate and (cw, ch) != (self._current_size.width(), self._current_size.height()):
@@ -4671,8 +4673,10 @@ class AppleDynamicNotch(QWidget):
         if changed:
             cw, ch = self._collapsed_target_size()
             self.collapsed_view.setFixedSize(cw, ch)
+            if self.collapsed_view.layout() is not None:
+                self.collapsed_view.layout().activate()
             self.collapsed_view.move((self.CANVAS_W - cw) // 2, 0)
-            if self.current_state == self.STATE_COLLAPSED and (cw, ch) != (self._current_size.width(), self._current_size.height()):
+            if self.current_state == self.STATE_COLLAPSED:
                 self.transition_to(cw, ch, self.COLLAPSED_RADIUS, self.STATE_COLLAPSED, 0)
 
     def _on_telemetry_power(self, is_plugged, pct, rem_sec, initial=False):
@@ -4775,7 +4779,12 @@ class AppleDynamicNotch(QWidget):
             self._on_transition_finished()
 
     def transition_to(self, target_w, target_h, target_radius, state, view_mode):
-        if self.current_state == state and int(round(self._cur_w_f)) == target_w and int(round(self._cur_h_f)) == target_h:
+        same_target = (
+            (int(round(self._anim_end_w)) == target_w and int(round(self._anim_end_h)) == target_h)
+            if self._morph_active
+            else (int(round(self._cur_w_f)) == target_w and int(round(self._cur_h_f)) == target_h)
+        )
+        if self.current_state == state and same_target:
             return
 
         prev_state = self.current_state

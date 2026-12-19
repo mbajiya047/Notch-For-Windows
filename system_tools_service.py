@@ -2,8 +2,10 @@ import ctypes
 from ctypes import wintypes
 import math
 import os
+import struct
 import threading
 import time
+import uuid
 import winreg
 from multiprocessing.connection import Client, Listener
 
@@ -286,10 +288,75 @@ class QuickToolsController:
             return cur_dnd
 
 
+class _GUID(ctypes.Structure):
+    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+
+class _DEVPROPKEY(ctypes.Structure):
+    _fields_ = [("fmtid", _GUID), ("pid", wintypes.ULONG)]
+
+
+class _SERVICE_STATUS_PROCESS(ctypes.Structure):
+    _fields_ = [
+        ("dwServiceType", wintypes.DWORD),
+        ("dwCurrentState", wintypes.DWORD),
+        ("dwControlsAccepted", wintypes.DWORD),
+        ("dwWin32ExitCode", wintypes.DWORD),
+        ("dwServiceSpecificExitCode", wintypes.DWORD),
+        ("dwCheckPoint", wintypes.DWORD),
+        ("dwWaitHint", wintypes.DWORD),
+        ("dwProcessId", wintypes.DWORD),
+        ("dwServiceFlags", wintypes.DWORD),
+    ]
+
+
+def _make_guid(guid_str):
+    raw = uuid.UUID(guid_str).bytes_le
+    d1, d2, d3 = struct.unpack_from("<IHH", raw, 0)
+    return _GUID(d1, d2, d3, (ctypes.c_ubyte * 8)(*raw[8:]))
+
+
 class PrivacyMonitor:
-    """Detects active Windows microphone and webcam access via CapabilityAccessManager ConsentStore."""
+    """Detects active Windows camera & microphone access via Registry, CfgMgr32 device power, FrameServer & CoreAudio."""
 
     _SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{}"
+    _KSCAT_VIDEO_CAMERA = _make_guid("{E5323777-F976-4F5B-9B55-B94699C46E44}")
+    _CAMERA_CLASS_GUID = "{CA3E7AB9-B4C3-4AE6-8251-579EF933890F}"
+    _DEVPKEY_POWER_DATA = _DEVPROPKEY(_make_guid("{A45C254E-DF1C-4EFD-8020-67D146A850E0}"), 32)
+    _DEVPKEY_FRIENDLY_NAME = _DEVPROPKEY(_make_guid("{A45C254E-DF1C-4EFD-8020-67D146A850E0}"), 14)
+    _DEVPKEY_INSTANCE_ID = _DEVPROPKEY(_make_guid("{78C34FC8-104A-4ACA-9EA4-524D52996E57}"), 256)
+    _win32_ready = False
+
+    @classmethod
+    def _ensure_win32_apis(cls):
+        if cls._win32_ready:
+            return
+        cfg = ctypes.windll.cfgmgr32
+        cfg.CM_Get_Device_Interface_List_SizeW.argtypes = [ctypes.POINTER(wintypes.ULONG), ctypes.POINTER(_GUID), wintypes.LPCWSTR, wintypes.ULONG]
+        cfg.CM_Get_Device_Interface_List_SizeW.restype = wintypes.ULONG
+        cfg.CM_Get_Device_Interface_ListW.argtypes = [ctypes.POINTER(_GUID), wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.ULONG, wintypes.ULONG]
+        cfg.CM_Get_Device_Interface_ListW.restype = wintypes.ULONG
+        cfg.CM_Get_Device_Interface_PropertyW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_DEVPROPKEY), ctypes.POINTER(wintypes.ULONG), ctypes.c_void_p, ctypes.POINTER(wintypes.ULONG), wintypes.ULONG]
+        cfg.CM_Get_Device_Interface_PropertyW.restype = wintypes.ULONG
+        cfg.CM_Get_Device_ID_List_SizeW.argtypes = [ctypes.POINTER(wintypes.ULONG), wintypes.LPCWSTR, wintypes.ULONG]
+        cfg.CM_Get_Device_ID_List_SizeW.restype = wintypes.ULONG
+        cfg.CM_Get_Device_ID_ListW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.ULONG, wintypes.ULONG]
+        cfg.CM_Get_Device_ID_ListW.restype = wintypes.ULONG
+        cfg.CM_Locate_DevNodeW.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.LPCWSTR, wintypes.ULONG]
+        cfg.CM_Locate_DevNodeW.restype = wintypes.ULONG
+        cfg.CM_Get_DevNode_PropertyW.argtypes = [wintypes.DWORD, ctypes.POINTER(_DEVPROPKEY), ctypes.POINTER(wintypes.ULONG), ctypes.c_void_p, ctypes.POINTER(wintypes.ULONG), wintypes.ULONG]
+        cfg.CM_Get_DevNode_PropertyW.restype = wintypes.ULONG
+
+        advapi = ctypes.windll.advapi32
+        advapi.OpenSCManagerW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+        advapi.OpenSCManagerW.restype = wintypes.HANDLE
+        advapi.OpenServiceW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD]
+        advapi.OpenServiceW.restype = wintypes.HANDLE
+        advapi.QueryServiceStatusEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        advapi.QueryServiceStatusEx.restype = wintypes.BOOL
+        advapi.CloseServiceHandle.argtypes = [wintypes.HANDLE]
+        advapi.CloseServiceHandle.restype = wintypes.BOOL
+        cls._win32_ready = True
 
     @staticmethod
     def _format_app_name(raw_key, is_nonpackaged=False):
@@ -301,26 +368,32 @@ class PrivacyMonitor:
 
     @staticmethod
     def _is_entry_active(parent_key, sub_name):
-        with winreg.OpenKey(parent_key, sub_name) as ak:
+        with winreg.OpenKey(parent_key, sub_name, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as ak:
             try:
                 start, _ = winreg.QueryValueEx(ak, "LastUsedTimeStart")
-                stop, _ = winreg.QueryValueEx(ak, "LastUsedTimeStop")
-                return bool(start and stop == 0)
             except FileNotFoundError:
                 return False
+            if not start:
+                return False
+            try:
+                stop, _ = winreg.QueryValueEx(ak, "LastUsedTimeStop")
+            except FileNotFoundError:
+                stop = 0
+            return stop == 0 or start > stop
 
     @classmethod
     def _scan_capability(cls, cap_name):
         apps = []
         subpath = cls._SUBKEY.format(cap_name)
+        flags = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
         for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
             try:
-                with winreg.OpenKey(root, subpath) as key:
+                with winreg.OpenKey(root, subpath, 0, flags) as key:
                     n_sub, _, _ = winreg.QueryInfoKey(key)
                     for i in range(n_sub):
                         sub_name = winreg.EnumKey(key, i)
                         if sub_name == "NonPackaged":
-                            with winreg.OpenKey(key, sub_name) as np_key:
+                            with winreg.OpenKey(key, sub_name, 0, flags) as np_key:
                                 n_np, _, _ = winreg.QueryInfoKey(np_key)
                                 for j in range(n_np):
                                     app_key = winreg.EnumKey(np_key, j)
@@ -337,15 +410,147 @@ class PrivacyMonitor:
         return apps
 
     @classmethod
+    def _detect_hardware_cameras(cls):
+        """Returns (active_camera_names, has_d3_capable_camera) via CfgMgr32 PnP power state."""
+        cls._ensure_win32_apis()
+        cfg = ctypes.windll.cfgmgr32
+        dev_ids = []
+        seen = set()
+
+        bl = wintypes.ULONG(0)
+        if cfg.CM_Get_Device_Interface_List_SizeW(ctypes.byref(bl), ctypes.byref(cls._KSCAT_VIDEO_CAMERA), None, 0) == 0 and bl.value > 1:
+            ibuf = ctypes.create_unicode_buffer(bl.value)
+            if cfg.CM_Get_Device_Interface_ListW(ctypes.byref(cls._KSCAT_VIDEO_CAMERA), None, ibuf, bl.value, 0) == 0:
+                for iface in ibuf[:bl.value].split("\x00"):
+                    if not iface:
+                        continue
+                    pt, sz = wintypes.ULONG(0), wintypes.ULONG(0)
+                    cfg.CM_Get_Device_Interface_PropertyW(iface, ctypes.byref(cls._DEVPKEY_INSTANCE_ID), ctypes.byref(pt), None, ctypes.byref(sz), 0)
+                    if sz.value >= 2:
+                        dbuf = ctypes.create_unicode_buffer(sz.value // 2 + 1)
+                        if cfg.CM_Get_Device_Interface_PropertyW(iface, ctypes.byref(cls._DEVPKEY_INSTANCE_ID), ctypes.byref(pt), dbuf, ctypes.byref(sz), 0) == 0 and dbuf.value:
+                            key_l = dbuf.value.lower()
+                            if key_l not in seen:
+                                seen.add(key_l)
+                                dev_ids.append(dbuf.value)
+
+        id_len = wintypes.ULONG(0)
+        if cfg.CM_Get_Device_ID_List_SizeW(ctypes.byref(id_len), cls._CAMERA_CLASS_GUID, 0x200) == 0 and id_len.value > 1:
+            cbuf = ctypes.create_unicode_buffer(id_len.value)
+            if cfg.CM_Get_Device_ID_ListW(cls._CAMERA_CLASS_GUID, cbuf, id_len.value, 0x200) == 0:
+                for did in cbuf[:id_len.value].split("\x00"):
+                    if did and did.lower() not in seen:
+                        seen.add(did.lower())
+                        dev_ids.append(did)
+
+        active_names = []
+        has_d3_cam = False
+        for did in dev_ids:
+            dn = wintypes.DWORD(0)
+            if cfg.CM_Locate_DevNodeW(ctypes.byref(dn), did, 0) != 0:
+                continue
+            pt, psz = wintypes.ULONG(0), wintypes.ULONG(0)
+            cfg.CM_Get_DevNode_PropertyW(dn, ctypes.byref(cls._DEVPKEY_POWER_DATA), ctypes.byref(pt), None, ctypes.byref(psz), 0)
+            if psz.value < 12:
+                continue
+            pbuf = (ctypes.c_ubyte * psz.value)()
+            if cfg.CM_Get_DevNode_PropertyW(dn, ctypes.byref(cls._DEVPKEY_POWER_DATA), ctypes.byref(pt), pbuf, ctypes.byref(psz), 0) != 0:
+                continue
+            _pd_sz, pwr_state, caps = struct.unpack_from("<3I", bytes(pbuf[:12]), 0)
+            d3_supported = bool(caps & 0x8)
+            if d3_supported:
+                has_d3_cam = True
+            if d3_supported and pwr_state == 1:  # PowerDeviceD0 (actively streaming)
+                nsz = wintypes.ULONG(0)
+                name = "Camera"
+                cfg.CM_Get_DevNode_PropertyW(dn, ctypes.byref(cls._DEVPKEY_FRIENDLY_NAME), ctypes.byref(pt), None, ctypes.byref(nsz), 0)
+                if nsz.value >= 2:
+                    nbuf = ctypes.create_unicode_buffer(nsz.value // 2 + 1)
+                    if cfg.CM_Get_DevNode_PropertyW(dn, ctypes.byref(cls._DEVPKEY_FRIENDLY_NAME), ctypes.byref(pt), nbuf, ctypes.byref(nsz), 0) == 0 and nbuf.value:
+                        name = nbuf.value.strip()
+                if name not in active_names:
+                    active_names.append(name)
+        return active_names, has_d3_cam
+
+    @classmethod
+    def _is_frameserver_running(cls):
+        cls._ensure_win32_apis()
+        advapi = ctypes.windll.advapi32
+        scm = advapi.OpenSCManagerW(None, None, 0x0001)
+        if not scm:
+            return False
+        svc = None
+        try:
+            svc = advapi.OpenServiceW(scm, "FrameServer", 0x0004)
+            if not svc:
+                return False
+            ssp = _SERVICE_STATUS_PROCESS()
+            need = wintypes.DWORD(0)
+            if advapi.QueryServiceStatusEx(svc, 0, ctypes.byref(ssp), ctypes.sizeof(ssp), ctypes.byref(need)):
+                return ssp.dwCurrentState == 4  # SERVICE_RUNNING
+            return False
+        finally:
+            if svc:
+                advapi.CloseServiceHandle(svc)
+            advapi.CloseServiceHandle(scm)
+
+    @staticmethod
+    def _detect_active_mic_sessions():
+        """Detects active Windows CoreAudio microphone capture sessions when Registry tracking lags."""
+        apps = []
+        try:
+            from ctypes import cast, POINTER
+            from comtypes import CLSCTX_ALL
+            from pycaw.pycaw import AudioUtilities, IAudioSessionManager2, IAudioSessionControl2
+
+            dev_enum = AudioUtilities.GetDeviceEnumerator()
+            for role in (0, 1):  # eConsole, eCommunications
+                try:
+                    mic_dev = dev_enum.GetDefaultAudioEndpoint(1, role)
+                    mgr = cast(mic_dev.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None), POINTER(IAudioSessionManager2))
+                    enum = mgr.GetSessionEnumerator()
+                    for i in range(enum.GetCount()):
+                        sess = enum.GetSession(i)
+                        if sess.GetState() != 1:  # AudioSessionStateActive
+                            continue
+                        ctrl2 = sess.QueryInterface(IAudioSessionControl2)
+                        pid = int(ctrl2.GetProcessId() or 0)
+                        if pid <= 0:
+                            continue
+                        try:
+                            name = psutil.Process(pid).name()
+                            clean = name[:-4] if name.lower().endswith(".exe") else name
+                        except Exception:
+                            clean = "Microphone"
+                        if clean and clean not in apps:
+                            apps.append(clean)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return apps
+
+    @classmethod
     def get_active_status(cls):
         try:
-            return cls._scan_capability("microphone"), cls._scan_capability("webcam")
+            mic_apps = cls._scan_capability("microphone")
+            for a in cls._detect_active_mic_sessions():
+                if a not in mic_apps:
+                    mic_apps.append(a)
+
+            cam_apps = cls._scan_capability("webcam")
+            hw_cams, _has_d3_cam = cls._detect_hardware_cameras()
+            if hw_cams and not cam_apps:
+                cam_apps.extend(hw_cams)
+            elif not cam_apps and cls._is_frameserver_running():
+                cam_apps.append("Camera")
+            return mic_apps, cam_apps
         except Exception:
             return [], []
 
 
 class SystemTelemetryWorker(QThread):
-    """Samples Power, Registry Privacy LEDs, Night Light/DND, and Network Speed off the GUI thread."""
+    """Samples Power, Privacy LEDs, Night Light/DND, and Network Speed off the GUI thread."""
 
     power_updated = pyqtSignal(bool, int, object)  # is_plugged, pct, rem_sec
     metrics_updated = pyqtSignal(list, list, float, float, bool, bool)  # mic, cam, up_bps, down_bps, night, dnd
@@ -362,29 +567,45 @@ class SystemTelemetryWorker(QThread):
             self._cond.notify_all()
 
     def run(self):
-        net_tracker = NetworkSpeedTracker()
-        last_power = None
-        tick = 0
-        while self._running:
-            plugged, pct, rem_sec = SystemPower.get_detailed_status()
-            cur_power = (plugged, pct, rem_sec)
-            if cur_power != last_power:
-                last_power = cur_power
-                self.power_updated.emit(plugged, pct, rem_sec)
+        com_inited = False
+        try:
+            import comtypes
+            comtypes.CoInitialize()
+            com_inited = True
+        except Exception:
+            pass
 
-            if self._force_metrics or (tick % 4) == 0:
-                self._force_metrics = False
-                mic_apps, cam_apps = PrivacyMonitor.get_active_status()
-                up_bps, down_bps = net_tracker.sample()
-                night_on = QuickToolsController.is_night_light_enabled()
-                dnd_on = QuickToolsController.is_dnd_enabled()
-                self.metrics_updated.emit(mic_apps, cam_apps, up_bps, down_bps, night_on, dnd_on)
+        try:
+            net_tracker = NetworkSpeedTracker()
+            last_power = None
+            tick = 0
+            while self._running:
+                plugged, pct, rem_sec = SystemPower.get_detailed_status()
+                cur_power = (plugged, pct, rem_sec)
+                if cur_power != last_power:
+                    last_power = cur_power
+                    self.power_updated.emit(plugged, pct, rem_sec)
 
-            tick += 1
-            with self._cond:
-                if not self._running:
-                    break
-                self._cond.wait(timeout=0.25)
+                if self._force_metrics or (tick % 2) == 0:
+                    self._force_metrics = False
+                    mic_apps, cam_apps = PrivacyMonitor.get_active_status()
+                    up_bps, down_bps = net_tracker.sample()
+                    night_on = QuickToolsController.is_night_light_enabled()
+                    dnd_on = QuickToolsController.is_dnd_enabled()
+                    self.metrics_updated.emit(mic_apps, cam_apps, up_bps, down_bps, night_on, dnd_on)
+
+                tick += 1
+                with self._cond:
+                    if not self._running:
+                        break
+                    self._cond.wait(timeout=0.25)
+        finally:
+            if com_inited:
+                try:
+                    import comtypes
+                    comtypes.CoUninitialize()
+                except Exception:
+                    pass
 
     def stop(self):
         self._running = False

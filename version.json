@@ -1,7 +1,7 @@
 {
-  "version": "1.4.3",
+  "version": "1.4.4",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "27e4f171c462b392defa3bc3b450bbc6df7100bc8f3e10c13b9ca9df798de544",
-  "notes": "Refined Segoe UI typography, clean numeric formatting, human-crafted labels & animated pill toggle switches"
+  "sha256": "10df9d9377a32b668fbae97087d423bdb0b5d3ccce5955008c11d293053a3aab",
+  "notes": "Fix camera & mic Privacy Dot detection on Windows 11 using CfgMgr32 device power state, FrameServer, CoreAudio capture & ConsentStore"
 }
