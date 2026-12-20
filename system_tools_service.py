@@ -326,12 +326,16 @@ class PrivacyMonitor:
     _DEVPKEY_FRIENDLY_NAME = _DEVPROPKEY(_make_guid("{A45C254E-DF1C-4EFD-8020-67D146A850E0}"), 14)
     _DEVPKEY_INSTANCE_ID = _DEVPROPKEY(_make_guid("{78C34FC8-104A-4ACA-9EA4-524D52996E57}"), 256)
     _win32_ready = False
+    _cfg = None
+    _advapi = None
+    _tls = threading.local()
 
     @classmethod
     def _ensure_win32_apis(cls):
         if cls._win32_ready:
             return
-        cfg = ctypes.windll.cfgmgr32
+        # Private WinDLL handles prevent mutating global windll argtypes used by network_service.py
+        cfg = ctypes.WinDLL("cfgmgr32")
         cfg.CM_Get_Device_Interface_List_SizeW.argtypes = [ctypes.POINTER(wintypes.ULONG), ctypes.POINTER(_GUID), wintypes.LPCWSTR, wintypes.ULONG]
         cfg.CM_Get_Device_Interface_List_SizeW.restype = wintypes.ULONG
         cfg.CM_Get_Device_Interface_ListW.argtypes = [ctypes.POINTER(_GUID), wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.ULONG, wintypes.ULONG]
@@ -347,7 +351,7 @@ class PrivacyMonitor:
         cfg.CM_Get_DevNode_PropertyW.argtypes = [wintypes.DWORD, ctypes.POINTER(_DEVPROPKEY), ctypes.POINTER(wintypes.ULONG), ctypes.c_void_p, ctypes.POINTER(wintypes.ULONG), wintypes.ULONG]
         cfg.CM_Get_DevNode_PropertyW.restype = wintypes.ULONG
 
-        advapi = ctypes.windll.advapi32
+        advapi = ctypes.WinDLL("advapi32")
         advapi.OpenSCManagerW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
         advapi.OpenSCManagerW.restype = wintypes.HANDLE
         advapi.OpenServiceW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD]
@@ -356,6 +360,9 @@ class PrivacyMonitor:
         advapi.QueryServiceStatusEx.restype = wintypes.BOOL
         advapi.CloseServiceHandle.argtypes = [wintypes.HANDLE]
         advapi.CloseServiceHandle.restype = wintypes.BOOL
+
+        cls._cfg = cfg
+        cls._advapi = advapi
         cls._win32_ready = True
 
     @staticmethod
@@ -413,7 +420,7 @@ class PrivacyMonitor:
     def _detect_hardware_cameras(cls):
         """Returns (active_camera_names, has_d3_capable_camera) via CfgMgr32 PnP power state."""
         cls._ensure_win32_apis()
-        cfg = ctypes.windll.cfgmgr32
+        cfg = cls._cfg
         dev_ids = []
         seen = set()
 
@@ -475,7 +482,7 @@ class PrivacyMonitor:
     @classmethod
     def _is_frameserver_running(cls):
         cls._ensure_win32_apis()
-        advapi = ctypes.windll.advapi32
+        advapi = cls._advapi
         scm = advapi.OpenSCManagerW(None, None, 0x0001)
         if not scm:
             return False
@@ -494,24 +501,51 @@ class PrivacyMonitor:
                 advapi.CloseServiceHandle(svc)
             advapi.CloseServiceHandle(scm)
 
-    @staticmethod
-    def _detect_active_mic_sessions():
+    @classmethod
+    def release_thread_com(cls):
+        """Releases cached thread-local CoreAudio COM references before CoUninitialize."""
+        cls._tls.mic_dev_enum = None
+
+    @classmethod
+    def _detect_active_mic_sessions(cls):
         """Detects active Windows CoreAudio microphone capture sessions when Registry tracking lags."""
         apps = []
+        ad_hoc_com = False
         try:
-            from ctypes import cast, POINTER
+            import comtypes
             from comtypes import CLSCTX_ALL
             from pycaw.pycaw import AudioUtilities, IAudioSessionManager2, IAudioSessionControl2
 
-            dev_enum = AudioUtilities.GetDeviceEnumerator()
+            dev_enum = getattr(cls._tls, "mic_dev_enum", None)
+            if dev_enum is None:
+                try:
+                    dev_enum = AudioUtilities.GetDeviceEnumerator()
+                except comtypes.COMError as ce:
+                    # CO_E_NOTINITIALIZED (-2147221008) when invoked off a COM-initialized worker thread
+                    if getattr(ce, "hresult", None) == -2147221008:
+                        comtypes.CoInitialize()
+                        ad_hoc_com = True
+                        dev_enum = AudioUtilities.GetDeviceEnumerator()
+                    else:
+                        return apps
+                cls._tls.mic_dev_enum = dev_enum
+
             for role in (0, 1):  # eConsole, eCommunications
                 try:
                     mic_dev = dev_enum.GetDefaultAudioEndpoint(1, role)
-                    mgr = cast(mic_dev.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None), POINTER(IAudioSessionManager2))
+                    if not mic_dev:
+                        continue
+                    unk = mic_dev.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None)
+                    if not unk:
+                        continue
+                    mgr = unk.QueryInterface(IAudioSessionManager2)
                     enum = mgr.GetSessionEnumerator()
-                    for i in range(enum.GetCount()):
+                    if not enum:
+                        continue
+                    count = int(enum.GetCount() or 0)
+                    for i in range(count):
                         sess = enum.GetSession(i)
-                        if sess.GetState() != 1:  # AudioSessionStateActive
+                        if not sess or sess.GetState() != 1:  # AudioSessionStateActive
                             continue
                         ctrl2 = sess.QueryInterface(IAudioSessionControl2)
                         pid = int(ctrl2.GetProcessId() or 0)
@@ -524,10 +558,22 @@ class PrivacyMonitor:
                             clean = "Microphone"
                         if clean and clean not in apps:
                             apps.append(clean)
+                except comtypes.COMError as ce:
+                    # Drop possibly stale enumerator on device topology changes (keep valid eConsole errors benign)
+                    if getattr(ce, "hresult", None) not in (-2147023728,):  # E_NOTFOUND (no mic connected)
+                        cls._tls.mic_dev_enum = None
                 except Exception:
                     pass
         except Exception:
-            pass
+            cls._tls.mic_dev_enum = None
+        finally:
+            if ad_hoc_com:
+                cls._tls.mic_dev_enum = None
+                try:
+                    import comtypes
+                    comtypes.CoUninitialize()
+                except Exception:
+                    pass
         return apps
 
     @classmethod
@@ -600,6 +646,7 @@ class SystemTelemetryWorker(QThread):
                         break
                     self._cond.wait(timeout=0.25)
         finally:
+            PrivacyMonitor.release_thread_com()
             if com_inited:
                 try:
                     import comtypes
@@ -607,11 +654,14 @@ class SystemTelemetryWorker(QThread):
                 except Exception:
                     pass
 
-    def stop(self):
+    def request_stop(self):
         self._running = False
         with self._cond:
             self._cond.notify_all()
-        self.wait(1200)
+
+    def stop(self, wait_ms=3000):
+        self.request_stop()
+        return self.wait(wait_ms)
 
 
 _HIRES_ACTIVE = False
@@ -652,11 +702,37 @@ def detect_display_frame_ms(widget=None):
     return max(6, min(16, int(round(1000.0 / hz))))
 
 
+_DWM_API = None
+_USER32_DRAG_API = None
+
+
+def _get_dwm_api():
+    global _DWM_API
+    if _DWM_API is None:
+        lib = ctypes.WinDLL("dwmapi")
+        lib.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        lib.DwmSetWindowAttribute.restype = ctypes.c_long
+        _DWM_API = lib
+    return _DWM_API
+
+
+def _get_user32_drag_api():
+    global _USER32_DRAG_API
+    if _USER32_DRAG_API is None:
+        lib = ctypes.WinDLL("user32")
+        lib.ReleaseCapture.argtypes = []
+        lib.ReleaseCapture.restype = wintypes.BOOL
+        lib.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        lib.SendMessageW.restype = ctypes.c_ssize_t
+        _USER32_DRAG_API = lib
+    return _USER32_DRAG_API
+
+
 def apply_dwm_rounded_card(widget, border_colorref=0x00F8BD38):
     """Applies native Windows 11 DWM GPU-composited rounded corners & subtle colored rim."""
     try:
-        hwnd = int(widget.winId())
-        dwmapi = ctypes.windll.dwmapi
+        hwnd = wintypes.HWND(int(widget.winId()))
+        dwmapi = _get_dwm_api()
         pref = wintypes.DWORD(2)  # DWMWCP_ROUND
         rc1 = dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
         if border_colorref is not None:
@@ -670,8 +746,8 @@ def apply_dwm_rounded_card(widget, border_colorref=0x00F8BD38):
 def start_native_window_drag(widget):
     """Hands frameless window dragging directly to Windows DWM for native 144Hz smooth drag."""
     try:
-        hwnd = int(widget.winId())
-        user32 = ctypes.windll.user32
+        hwnd = wintypes.HWND(int(widget.winId()))
+        user32 = _get_user32_drag_api()
         user32.ReleaseCapture()
         user32.SendMessageW(hwnd, 0x0112, 0xF012, 0)  # WM_SYSCOMMAND, SC_MOVE | HTCAPTION
         return True
@@ -691,12 +767,23 @@ class SmoothScrollController(QObject):
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._tick)
+        scroll_area.destroyed.connect(self._on_sa_destroyed)
         scroll_area.installEventFilter(self)
         scroll_area.viewport().installEventFilter(self)
 
+    def _on_sa_destroyed(self, *_args):
+        self._sa = None
+        if self._timer.isActive():
+            self._timer.stop()
+
     def eventFilter(self, obj, event):
-        if obj in (self._sa, self._sa.viewport()) and event.type() == QEvent.Type.Wheel:
-            sb = self._sa.verticalScrollBar()
+        if event.type() != QEvent.Type.Wheel or self._sa is None:
+            return False
+        try:
+            sa = self._sa
+            if obj not in (sa, sa.viewport()):
+                return False
+            sb = sa.verticalScrollBar()
             if sb is None or sb.maximum() <= 0:
                 return False
             delta = event.pixelDelta().y()
@@ -708,15 +795,27 @@ class SmoothScrollController(QObject):
                 self._cur_y = float(sb.value())
                 self._target_y = float(sb.value())
                 self._last_ts = time.perf_counter()
-                self._timer.setInterval(detect_display_frame_ms(self._sa))
+                self._timer.setInterval(detect_display_frame_ms(sa))
                 self._timer.start()
             self._target_y = max(0.0, min(float(sb.maximum()), self._target_y - float(delta)))
             event.accept()
             return True
-        return super().eventFilter(obj, event)
+        except RuntimeError:
+            self._sa = None
+            if self._timer.isActive():
+                self._timer.stop()
+            return False
 
     def _tick(self):
-        sb = self._sa.verticalScrollBar()
+        if self._sa is None:
+            self._timer.stop()
+            return
+        try:
+            sb = self._sa.verticalScrollBar()
+        except RuntimeError:
+            self._sa = None
+            self._timer.stop()
+            return
         if sb is None:
             self._timer.stop()
             return

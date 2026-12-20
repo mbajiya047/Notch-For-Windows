@@ -4,12 +4,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal
 
-APP_VERSION = "1.4.4"
+APP_VERSION = "1.4.5"
 GITHUB_API_MANIFEST_URL = "https://api.github.com/repos/mbajiya047/Notch-For-Windows/contents/version.json"
 VERSION_MANIFEST_URL = "https://raw.githubusercontent.com/mbajiya047/Notch-For-Windows/main/version.json"
 DEFAULT_DOWNLOAD_URL = "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe"
@@ -49,7 +50,43 @@ def _is_trusted_url(url):
         return False
 
 
-class UpdateCheckerWorker(QThread):
+class _DaemonSignalWorker(QObject):
+    """QObject signal host running work on a daemon thread so exit never hits ~QThread."""
+
+    def __init__(self):
+        super().__init__()
+        self._cancelled = False
+        self._done_event = threading.Event()
+        self._done_event.set()
+        self._thread = None
+
+    def isRunning(self):
+        t = self._thread
+        return bool(t is not None and t.is_alive())
+
+    def stop(self):
+        self._cancelled = True
+
+    def wait(self, timeout_ms=-1):
+        timeout = None if timeout_ms is None or timeout_ms < 0 else (timeout_ms / 1000.0)
+        return self._done_event.wait(timeout=timeout)
+
+    def _entry(self):
+        try:
+            self.run()
+        finally:
+            self._done_event.set()
+
+    def start(self):
+        if self.isRunning():
+            return
+        self._cancelled = False
+        self._done_event.clear()
+        self._thread = threading.Thread(target=self._entry, daemon=True)
+        self._thread.start()
+
+
+class UpdateCheckerWorker(_DaemonSignalWorker):
     """Checks GitHub version.json asynchronously without blocking the UI thread."""
     # has_update, latest_version, download_url, sha256, notes, error_msg
     check_finished = pyqtSignal(bool, str, str, str, str, str)
@@ -75,9 +112,11 @@ class UpdateCheckerWorker(QThread):
             ),
         ]
         for url, hdrs in candidates:
+            if self._cancelled:
+                return None
             try:
                 req = urllib.request.Request(url, headers=hdrs)
-                with urllib.request.urlopen(req, timeout=8) as resp:
+                with urllib.request.urlopen(req, timeout=4) as resp:
                     return json.loads(resp.read().decode("utf-8"))
             except Exception as exc:
                 last_err = exc
@@ -85,14 +124,14 @@ class UpdateCheckerWorker(QThread):
 
     def _resolve_commit_pinned_download(self, dl_url):
         """Pins raw /main/ EXE downloads to latest commit SHA to bypass GitHub CDN cache."""
-        if "/raw/main/" not in dl_url and "/main/" not in dl_url:
+        if self._cancelled or ("/raw/main/" not in dl_url and "/main/" not in dl_url):
             return dl_url
         try:
             req = urllib.request.Request(
                 "https://api.github.com/repos/mbajiya047/Notch-For-Windows/commits/main",
                 headers={"User-Agent": f"DynamicNotch/{APP_VERSION}", "Accept": "application/vnd.github+json"},
             )
-            with urllib.request.urlopen(req, timeout=6) as resp:
+            with urllib.request.urlopen(req, timeout=4) as resp:
                 sha = str(json.loads(resp.read().decode("utf-8")).get("sha", "")).strip()
             if sha and len(sha) >= 7:
                 return dl_url.replace("/raw/main/", f"/raw/{sha}/").replace("/main/", f"/{sha}/")
@@ -103,6 +142,8 @@ class UpdateCheckerWorker(QThread):
     def run(self):
         try:
             data = self._fetch_manifest()
+            if self._cancelled or data is None:
+                return
 
             remote_ver = str(data.get("version", "")).strip() or APP_VERSION
             dl_url = str(data.get("download_url", "")).strip() or DEFAULT_DOWNLOAD_URL
@@ -115,12 +156,15 @@ class UpdateCheckerWorker(QThread):
             has_update = is_newer_version(remote_ver, APP_VERSION)
             if has_update:
                 dl_url = self._resolve_commit_pinned_download(dl_url)
+            if self._cancelled:
+                return
             self.check_finished.emit(has_update, remote_ver, dl_url, sha256, notes, "")
         except Exception as exc:
-            self.check_finished.emit(False, APP_VERSION, "", "", "", str(exc))
+            if not self._cancelled:
+                self.check_finished.emit(False, APP_VERSION, "", "", "", str(exc))
 
 
-class UpdateDownloadWorker(QThread):
+class UpdateDownloadWorker(_DaemonSignalWorker):
     """Downloads the updated DynamicNotch build in chunks with progress & integrity validation."""
     progress_changed = pyqtSignal(int)
     download_finished = pyqtSignal(bool, str, str)  # ok, staged_path_or_mode, error_msg
@@ -131,6 +175,8 @@ class UpdateDownloadWorker(QThread):
         self.expected_sha256 = (expected_sha256 or "").strip().lower()
 
     def run(self):
+        if self._cancelled:
+            return
         app_dir = os.path.dirname(os.path.abspath(__file__))
         is_frozen = getattr(sys, "frozen", False)
 
@@ -149,6 +195,8 @@ class UpdateDownloadWorker(QThread):
                     timeout=30,
                     startupinfo=startupinfo,
                 )
+                if self._cancelled:
+                    return
                 if proc.returncode == 0:
                     self.progress_changed.emit(100)
                     self.download_finished.emit(True, "__SOURCE_GIT_PULL__", "")
@@ -157,7 +205,8 @@ class UpdateDownloadWorker(QThread):
                 self.download_finished.emit(False, "", err)
                 return
             except Exception as exc:
-                self.download_finished.emit(False, "", str(exc))
+                if not self._cancelled:
+                    self.download_finished.emit(False, "", str(exc))
                 return
 
         if not _is_trusted_url(self.download_url):
@@ -176,7 +225,7 @@ class UpdateDownloadWorker(QThread):
             with urllib.request.urlopen(req, timeout=45) as resp:
                 total_len = int(resp.headers.get("Content-Length") or 0)
                 with open(temp_exe, "wb") as out_f:
-                    while True:
+                    while not self._cancelled:
                         chunk = resp.read(65536)
                         if not chunk:
                             break
@@ -188,6 +237,11 @@ class UpdateDownloadWorker(QThread):
                         if total_len > 0:
                             pct = min(99, int((downloaded * 100) / total_len))
                             self.progress_changed.emit(pct)
+
+            if self._cancelled:
+                if os.path.exists(temp_exe):
+                    os.remove(temp_exe)
+                return
 
             if downloaded < 5_000_000:
                 raise ValueError(f"Downloaded binary too small ({downloaded} bytes)")
@@ -203,7 +257,8 @@ class UpdateDownloadWorker(QThread):
                     os.remove(temp_exe)
             except Exception:
                 pass
-            self.download_finished.emit(False, "", str(exc))
+            if not self._cancelled:
+                self.download_finished.emit(False, "", str(exc))
 
 
 def launch_self_replace_and_restart(staged_result):

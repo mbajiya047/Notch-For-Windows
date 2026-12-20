@@ -287,7 +287,7 @@ class PersistentNetworkDaemonThread(QThread):
             try:
                 self._proc.stdin.write("quit\n")
                 self._proc.stdin.flush()
-                self._proc.wait(timeout=1.5)
+                self._proc.wait(timeout=0.35)
             except Exception:
                 try:
                     self._proc.kill()
@@ -295,9 +295,22 @@ class PersistentNetworkDaemonThread(QThread):
                     pass
             self._proc = None
 
-    def stop(self):
+    def request_stop(self):
         self._running = False
-        self.wait(1500)
+        try:
+            self._cmd_queue.put_nowait(("stop", None, None))
+        except Exception:
+            pass
+        proc = self._proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    def stop(self, wait_ms=3000):
+        self.request_stop()
+        return self.wait(wait_ms)
 
 
 class NetworkController(QObject):
@@ -341,6 +354,10 @@ class NetworkController(QObject):
 
     def toggle_async(self, target, desired_on):
         self._daemon.enqueue_toggle(target, desired_on)
+
+    def request_stop(self):
+        if self._daemon.isRunning():
+            self._daemon.request_stop()
 
     def cleanup(self):
         if self._daemon.isRunning():

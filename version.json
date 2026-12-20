@@ -1,7 +1,7 @@
 {
-  "version": "1.4.4",
+  "version": "1.4.5",
   "download_url": "https://github.com/mbajiya047/Notch-For-Windows/raw/main/DynamicNotch.exe",
   "repo_url": "https://github.com/mbajiya047/Notch-For-Windows",
-  "sha256": "10df9d9377a32b668fbae97087d423bdb0b5d3ccce5955008c11d293053a3aab",
-  "notes": "Fix camera & mic Privacy Dot detection on Windows 11 using CfgMgr32 device power state, FrameServer, CoreAudio capture & ConsentStore"
+  "sha256": "5f7c75d6795b69fe6b281650e11990427f66c03baaea9a9d6d4f0ebb692f80e0",
+  "notes": "Fix freeze/crash in CoreAudio mic COM session polling & WinDLL isolation, harden worker thread shutdown, and prevent scroll controller teardown crash"
 }

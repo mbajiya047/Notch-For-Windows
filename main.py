@@ -5261,6 +5261,10 @@ class DynamicNotchApp:
                 self.notch.collapse_to_idle()
 
     def quit_app(self):
+        if getattr(self, "_quitting", False):
+            return
+        self._quitting = True
+
         if getattr(self, "customizer_win", None) is not None:
             try:
                 self.customizer_win._allow_immediate_close = True
@@ -5268,11 +5272,46 @@ class DynamicNotchApp:
                 self.customizer_win.deleteLater()
             except Exception:
                 pass
+
+        # Stop visible HUD timers and hide UI immediately
+        try:
+            self.tray.hide()
+        except Exception:
+            pass
+        for tname in ("wave_timer", "_morph_timer", "_song_wave_timer"):
+            tmr = getattr(self.notch, tname, None)
+            if tmr is not None and tmr.isActive():
+                tmr.stop()
+        try:
+            self.notch.hide()
+        except Exception:
+            pass
+
         if hasattr(self, "ipc"):
             self.ipc.cleanup()
-        if hasattr(self.notch, "telemetry") and hasattr(self.notch.telemetry, "stop"):
-            self.notch.telemetry.stop()
         self.notch.hotkey_svc.cleanup()
+
+        # Phase 1: signal all background workers to stop concurrently before waiting
+        telemetry = getattr(self.notch, "telemetry", None)
+        if telemetry is not None:
+            try:
+                telemetry.setParent(None)
+            except Exception:
+                pass
+            if hasattr(telemetry, "request_stop"):
+                telemetry.request_stop()
+        if hasattr(self.notch, "media_worker") and hasattr(self.notch.media_worker, "request_stop"):
+            self.notch.media_worker.request_stop()
+        if hasattr(self.notch, "network") and hasattr(self.notch.network, "request_stop"):
+            self.notch.network.request_stop()
+        if getattr(self.notch, "_update_checker", None):
+            self.notch._update_checker.stop()
+        if getattr(self.notch, "_update_downloader", None):
+            self.notch._update_downloader.stop()
+
+        # Phase 2: stop & wait for worker threads cleanly before destroying notch widgets
+        if telemetry is not None and hasattr(telemetry, "stop"):
+            telemetry.stop()
         if hasattr(self.notch, "audio") and hasattr(self.notch.audio, "cleanup"):
             self.notch.audio.cleanup()
         if hasattr(self.notch, "display") and hasattr(self.notch.display, "cleanup"):
@@ -5282,10 +5321,32 @@ class DynamicNotchApp:
         if hasattr(self.notch, "media_worker") and hasattr(self.notch.media_worker, "stop"):
             self.notch.media_worker.stop()
         if getattr(self.notch, "_update_checker", None) and self.notch._update_checker.isRunning():
-            self.notch._update_checker.wait(1000)
+            self.notch._update_checker.wait(1200)
         if getattr(self.notch, "_update_downloader", None) and self.notch._update_downloader.isRunning():
-            self.notch._update_downloader.wait(1000)
-        self.tray.hide()
+            self.notch._update_downloader.wait(1200)
+
+        # Prevent Qt child-thread destruction aborts (~QThread while running) if a driver/WMI call stalls
+        self._shutdown_orphans = []
+        candidates = [
+            telemetry,
+            getattr(self.notch, "media_worker", None),
+            getattr(getattr(self.notch, "audio", None), "_peak_worker", None),
+            getattr(getattr(self.notch, "audio", None), "_hub_worker", None),
+            getattr(getattr(self.notch, "display", None), "_set_worker", None),
+            getattr(getattr(self.notch, "display", None), "_monitor", None),
+            getattr(getattr(self.notch, "network", None), "_daemon", None),
+        ]
+        for w in candidates:
+            if w is not None and hasattr(w, "isRunning") and w.isRunning():
+                try:
+                    w.blockSignals(True)
+                    w.setParent(None)
+                except Exception:
+                    pass
+                w.wait(1500)
+                if w.isRunning():
+                    self._shutdown_orphans.append(w)
+
         self.notch.close()
         self.notch.deleteLater()
         self.app.processEvents()

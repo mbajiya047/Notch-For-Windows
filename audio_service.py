@@ -328,7 +328,7 @@ def parse_lrc_lines(lrc_text):
     return parsed
 
 
-class LyricsWorker(QThread):
+class LyricsWorker(QObject):
     """Fetches & caches time-synced LRC lyrics from lrclib.net off the UI thread."""
     lyrics_ready = pyqtSignal(str, str, list, str)  # orig_title, orig_artist, synced_lines, plain_snippet
 
@@ -338,6 +338,31 @@ class LyricsWorker(QThread):
         self._cond = threading.Condition()
         self._pending = None
         self._cache = {}
+        self._thread = None
+        self._done_event = threading.Event()
+        self._done_event.set()
+
+    def isRunning(self):
+        t = self._thread
+        return bool(t is not None and t.is_alive())
+
+    def wait(self, timeout_ms=-1):
+        timeout = None if timeout_ms is None or timeout_ms < 0 else (timeout_ms / 1000.0)
+        return self._done_event.wait(timeout=timeout)
+
+    def _entry(self):
+        try:
+            self.run()
+        finally:
+            self._done_event.set()
+
+    def start(self):
+        if self.isRunning():
+            return
+        self._running = True
+        self._done_event.clear()
+        self._thread = threading.Thread(target=self._entry, daemon=True)
+        self._thread.start()
 
     def request_lyrics(self, title, artist, duration_sec=0.0):
         t = (title or "").strip()
@@ -351,7 +376,7 @@ class LyricsWorker(QThread):
     @staticmethod
     def _fetch_json(url):
         req = urllib.request.Request(url, headers={"User-Agent": "DynamicNotch/1.2.3"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=4) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     def _lookup_track(self, title, artist, dur_sec):
@@ -376,7 +401,7 @@ class LyricsWorker(QThread):
             record = None
 
         # 2. Fallback fuzzy search when YouTube/browser titles contain extra qualifiers
-        if record is None:
+        if record is None and self._running:
             try:
                 query_str = f"{ct} {ca}".strip() if (ca and "unknown" not in ca.lower()) else ct
                 url = "https://lrclib.net/api/search?" + urllib.parse.urlencode({"q": query_str})
@@ -420,7 +445,7 @@ class LyricsWorker(QThread):
         self._running = False
         with self._cond:
             self._cond.notify_all()
-        self.wait(1500)
+        self.wait(800)
 
 
 class AudioHubWorker(QThread):
@@ -646,10 +671,19 @@ class MediaInfoWorker(QThread):
                 pass
             self._proc = None
 
-    def stop(self):
+    def request_stop(self):
         self._running = False
         self._wake.set()
-        self.wait(1500)
+        proc = self._proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    def stop(self, wait_ms=3000):
+        self.request_stop()
+        return self.wait(wait_ms)
 
     def _safe_emit(self, title, artist, active, status="None", art_path="", pos_sec=0.0, dur_sec=0.0):
         try:
@@ -773,7 +807,7 @@ class MediaInfoWorker(QThread):
             try:
                 self._proc.stdin.write("quit\n")
                 self._proc.stdin.flush()
-                self._proc.wait(timeout=1.5)
+                self._proc.wait(timeout=0.35)
             except Exception:
                 try:
                     self._proc.kill()
